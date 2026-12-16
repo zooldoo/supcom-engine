@@ -787,7 +787,12 @@ std::optional<int> App::start() {
         if (!restore && (!g_record_path.empty() || opt.interactive || !opt.save_path.empty() ||
                          opt.save_to_load))
             sim_state->set_recording(true);
-        if (opt.replay_to_play) return play_replay(*sim_state, *opt.replay_to_play);
+        if (opt.replay_to_play) {
+            if (opt.profile_enabled) enable_profiling();
+            const int code = play_replay(*sim_state, *opt.replay_to_play);
+            if (opt.profile_enabled) log_profile_summary();
+            return code;
+        }
     }
 
     // Binding-coverage report (roadmap M184): runs on the fully booted sim and
@@ -805,11 +810,7 @@ std::optional<int> App::start() {
     }
 
     // Enable profiler if requested
-    if (opt.profile_enabled) {
-        osc::Profiler::instance().set_enabled(true);
-        osc::sim::lua_profile::set_enabled(true);
-        spdlog::info("Performance profiling enabled");
-    }
+    if (opt.profile_enabled) enable_profiling();
 
     publish_session_objects();
     // Moho's IN_InitKeyHandler: retail's key names and default mappings,
