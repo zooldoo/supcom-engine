@@ -489,6 +489,20 @@ void App::Window::count_fps(double dt) {
     }
 }
 
+void App::Window::note_tick_part(bool beats) {
+    game_state_mgr.note_tick_part(sim_state->tick_count(),
+                                  sim_accumulator / osc::sim::SimState::SECONDS_PER_TICK, beats);
+}
+
+void App::Window::run_on_held_clock(double dt) {
+    const osc::u32 tick = sim_state->tick_count();
+    game_state_mgr.note_tick_part(tick,
+                                  game_state_mgr.tick_part(tick) +
+                                      dt * game_state_mgr.speed() /
+                                          osc::sim::SimState::SECONDS_PER_TICK,
+                                  false);
+}
+
 void App::Window::advance_sim(double dt) {
     if (sim_state && game_state_mgr.paused()) {
         world_interp.one_tick_next = true;
@@ -503,6 +517,7 @@ void App::Window::advance_sim(double dt) {
             if (!sim_held) world_interp.clock.advance(drawn_dt() * game_state_mgr.speed());
         }
 
+        bool beats_ran = true;
         if (catch_up) {
             // A loaded game catches up to its saved tick as fast as
             // the sim runs, a frame's budget of ticks at a time: the
@@ -544,6 +559,7 @@ void App::Window::advance_sim(double dt) {
                 game_state_mgr.set_sim_rate(session->speed());
             const int rounds = osc::session_ticks(sim_accumulator, world_interp.one_tick_next,
                                                   sim_dt, osc::sim::SimState::SECONDS_PER_TICK, 4);
+            beats_ran = rounds > 0;
             for (int r = 0; r < rounds; ++r) {
                 session->send_frame();
                 session->receive_and_advance();
@@ -558,6 +574,7 @@ void App::Window::advance_sim(double dt) {
             // sim slows the game rather than stalling every frame.
             const int beats = osc::session_ticks(sim_accumulator, world_interp.one_tick_next,
                                                  sim_dt, osc::sim::SimState::SECONDS_PER_TICK, 8);
+            beats_ran = beats > 0;
             for (int b = 0; b < beats; ++b) {
                 // A replay plays to its end, then holds there.
                 if (active_playback && active_playback->finished(*sim_state)) {
@@ -574,6 +591,9 @@ void App::Window::advance_sim(double dt) {
                 }
             }
         }
+        note_tick_part(beats_ran);
+    } else if (sim_state) {
+        run_on_held_clock(dt);
     }
 }
 
@@ -593,7 +613,10 @@ osc::u32 App::Window::collect_sim() {
     if (!sim_thread || !sim_thread->busy()) return sim_state ? sim_state->tick_count() : 0;
     sim_thread->wait();
     osc::lua::watch_lua_state(sim_lua_state ? sim_lua_state->raw() : nullptr, {}); // ours again
-    if (sim_state) sim_state->set_ticking_elsewhere(false);
+    if (sim_state) {
+        sim_state->set_ticking_elsewhere(false);
+        note_tick_part(true);
+    }
     world_interp.publish();
     collected_tick = sim_state ? sim_state->tick_count() : 0;
     time_ticks(job_ms, job_ticks);
@@ -623,6 +646,9 @@ osc::u32 App::Window::settled_tick() const {
 void App::Window::start_sim(double dt) {
     if (game_state_mgr.paused() || game_state_mgr.sim_stopped() || !sim_state) {
         world_interp.one_tick_next = true;
+        if (sim_state) {
+            run_on_held_clock(dt);
+        }
         return;
     }
     // (a --fast-match's last tick is its last: none past it)
@@ -642,7 +668,10 @@ void App::Window::start_sim(double dt) {
         const int max_rounds = uncapped_sim ? 4 : osc::adaptive_sim_batch(sim_tick_ms_ema, 4);
         const int rounds = osc::session_ticks(sim_accumulator, world_interp.one_tick_next, sim_dt,
                                               sim::SimState::SECONDS_PER_TICK, max_rounds);
-        if (rounds == 0) return;
+        if (rounds == 0) {
+            note_tick_part(false);
+            return;
+        }
         osc::lua::watch_lua_state(sim_lua_state ? sim_lua_state->raw() : nullptr, sim_thread->id());
         sim_state->set_ticking_elsewhere(true);
         sim_thread->start([this, session, rounds] {
@@ -667,7 +696,10 @@ void App::Window::start_sim(double dt) {
     const int max_ticks = uncapped_sim ? 8 : osc::adaptive_sim_batch(sim_tick_ms_ema, 8);
     const int ticks = osc::session_ticks(sim_accumulator, world_interp.one_tick_next, sim_dt,
                                          osc::sim::SimState::SECONDS_PER_TICK, max_ticks);
-    if (ticks == 0) return;
+    if (ticks == 0) {
+        note_tick_part(false);
+        return;
+    }
     osc::lua::watch_lua_state(sim_lua_state ? sim_lua_state->raw() : nullptr, sim_thread->id());
     sim_state->set_ticking_elsewhere(true);
     sim_thread->start([this, ticks] {

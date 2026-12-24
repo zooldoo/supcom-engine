@@ -75,6 +75,13 @@ public:
     /// the sim no longer ticks.
     bool sim_stopped() const { return sim_stopped_; }
     void stop_sim() { sim_stopped_ = true; }
+    /// How far the game is from `tick` to the next, 0 to 1: Moho's
+    /// mTimeSinceLastTick. 0 for a tick the frame loop hasn't noted yet.
+    f64 tick_part(u32 tick) const { return tick == part_tick_ ? tick_part_ : 0.0; }
+    /// The frame loop's clock, after `tick`. `beats`: beats ran since the last
+    /// note. As CWldSession::SessionFrame's, it never goes back within a tick,
+    /// and beats that didn't tick put it at the next one.
+    void note_tick_part(u32 tick, f64 part, bool beats);
 
 private:
     GameState state_ = GameState::INIT;
@@ -83,6 +90,8 @@ private:
     bool sim_stopped_ = false;
     i32 sim_rate_ = 0;
     f64 speed_ = 1.0;
+    u32 part_tick_ = 0;
+    f64 tick_part_ = 0.0;
     static void call_setup_ui(lua_State* ui_L);
 };
 

@@ -108,6 +108,11 @@ private:
     /// This frame's ticks, as advance_sim decides them, started on the sim
     /// thread: the frame draws while they run.
     void start_sim(double dt);
+    /// The game clock the UI reads, after beats landed or a frame ran none.
+    void note_tick_part(bool beats);
+    /// The same where the client holds the sim (a replay paused, the session
+    /// ended): SessionFrame's runs on to the next tick and stays there.
+    void run_on_held_clock(double dt);
     /// No tick running: the one in flight waited for and published (before
     /// a game is left, replaced or the window closes).
     void quiesce_sim();
