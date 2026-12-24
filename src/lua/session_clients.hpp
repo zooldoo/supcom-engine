@@ -106,7 +106,8 @@ void pump_desyncs(lua_State* L);
 
 /// Each frame of a game: gamemain.OnPause(pausedBy,
 /// timeoutsRemaining) as a pause starts, OnResume() as it ends (Moho's
-/// Sync.PausedBy).
+/// Sync.PausedBy). Not with FAF's data, whose UserSync.lua calls both from
+/// Sync.PausedBy itself.
 void pump_pause_state(lua_State* L);
 
 /// The local client's chat not yet delivered, dropped: its game is over

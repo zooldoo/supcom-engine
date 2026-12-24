@@ -487,7 +487,7 @@ void pump_pause_state(lua_State* L) {
     static bool shown = false;
     static u32 shown_serial = 0;
     const sim::SimState* sim = session_is_multiplayer() ? sim::get_sim(L) : commanded_sim(L);
-    if (!sim) {
+    if (!sim || sim->faf_exe()) {
         return;
     }
     if (game != sim::SimState::sim_generation()) {

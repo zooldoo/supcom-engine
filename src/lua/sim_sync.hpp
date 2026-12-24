@@ -150,6 +150,8 @@ struct SyncPacket {
         focus_army_changed; ///< 0-based army (-1 observer) from Sync.FocusArmyChanged.new
     std::optional<ArmyStatsSnapshot> army_stats_tree;
     std::optional<std::vector<UserArmyData>> armies;
+    i32 paused_by = -1; ///< SimState::paused_by, and that source's timeouts left
+    i32 pause_timeouts = 0;
     std::vector<std::string> print_lines;
     std::string xml_army_stats;
 
@@ -161,6 +163,8 @@ struct SyncPacket {
         focus_army_changed.reset();
         army_stats_tree.reset();
         armies.reset();
+        paused_by = -1;
+        pause_timeouts = 0;
         print_lines.clear();
         xml_army_stats.clear();
     }

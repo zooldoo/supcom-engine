@@ -279,6 +279,25 @@ void attach_army_stats(lua_State* ui_L, const SyncPacket::ArmyStatsSnapshot& sna
     lua_rawset(ui_L, -3);
 }
 
+/// Moho's Sim::Sync: Sync.PausedBy, the pausing source (1-based), and its
+/// Sync.TimeoutsRemaining, on the Sync table at the top of `ui_L`; nil for
+/// both unpaused, whatever a script wrote there.
+void attach_pause(lua_State* ui_L, i32 paused_by, i32 timeouts) {
+    if (!lua_istable(ui_L, -1)) {
+        return;
+    }
+    for (const auto& [key, value] :
+         {std::pair{"PausedBy", paused_by + 1}, std::pair{"TimeoutsRemaining", timeouts}}) {
+        lua_pushstring(ui_L, key);
+        if (paused_by >= 0) {
+            lua_pushnumber(ui_L, value);
+        } else {
+            lua_pushnil(ui_L);
+        }
+        lua_rawset(ui_L, -3);
+    }
+}
+
 /// Read Sync.FocusArmyChanged.new from the Sync table at `sync_idx` and convert
 /// Lua's 1-based army (-1 observer) into internal 0-based army (-1 observer).
 std::optional<i32> read_focus_army_changed(lua_State* L, int sync_idx) {
@@ -740,6 +759,8 @@ void SyncQueue::queue(lua_State* sim_L, lua_State* ui_L) {
 
     sim::SimState* sim = sim::get_sim(sim_L);
     if (sim) {
+        pkt.paused_by = sim->paused_by();
+        pkt.pause_timeouts = sim->pause_timeouts(static_cast<u32>(pkt.paused_by));
         pkt.print_lines = sim->take_print_lines();
         pkt.xml_army_stats = take_army_stats(sim_L, sim);
     }
@@ -806,6 +827,7 @@ std::string SyncQueue::deliver(lua_State* sim_L, lua_State* ui_L) {
         if (pkt.army_stats_tree) {
             attach_army_stats(ui_L, *pkt.army_stats_tree);
         }
+        attach_pause(ui_L, pkt.paused_by, pkt.pause_timeouts);
         lua_rawset(ui_L, LUA_GLOBALSINDEX);
 
         constexpr size_t kMaxPooledPackets = 8;
@@ -839,6 +861,10 @@ std::string SyncQueue::deliver(lua_State* sim_L, lua_State* ui_L) {
         copy_lua_value(sim_L, -1, ui_L);
         if (stats_snap) {
             attach_army_stats(ui_L, *stats_snap);
+        }
+        if (const sim::SimState* sim = sim::get_sim(sim_L)) {
+            const i32 by = sim->paused_by();
+            attach_pause(ui_L, by, sim->pause_timeouts(static_cast<u32>(by)));
         }
         lua_rawset(ui_L, LUA_GLOBALSINDEX);
         lua_pop(sim_L, 1);
