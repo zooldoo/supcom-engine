@@ -5,6 +5,8 @@
 #include "lua/lua_state.hpp"
 #include "lua/moho_bindings.hpp"
 #include "lua/sim_bindings.hpp"
+#include "map/heightmap.hpp"
+#include "map/terrain.hpp"
 #include "sim/anim_cache.hpp"
 #include "sim/bone_data.hpp"
 #include "sim/manipulator.hpp"
@@ -24,6 +26,7 @@ extern "C" {
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -1025,6 +1028,136 @@ TEST_CASE("A turret waits for the parallel batch only while its script has nothi
         CHECK(gun.tick(0) == "-Gun");
         CHECK(waits() != animated);
         CHECK(aim.on_target());
+    }
+}
+
+namespace {
+
+/// An aircraft whose manipulators may wait for the parallel batch.
+struct WaitingUnit {
+    lua::LuaState lua;
+    SimState sim{lua.raw(), nullptr};
+    map::Terrain ground{map::Heightmap(64, 64, 1.0f / 128.0f, std::vector<u16>(65 * 65, 1000)),
+                        0.0f, false};
+    BoneData bd = make_two_bones();
+    Unit unit;
+    Weapon* weapon = nullptr;
+
+    WaitingUnit() {
+        lua::register_moho_bindings(lua, sim);
+        lua::register_sim_bindings(lua, sim);
+        unit.set_bone_data(&bd);
+        unit.set_motion_type("RULEUMT_Air");
+        unit.set_layer("Air");
+        unit.set_velocity({200.0f, 0.0f, 0.0f});
+        auto gun = std::make_unique<Weapon>();
+        gun->weapon_index = 0;
+        weapon = gun.get();
+        unit.add_weapon(std::move(gun));
+        auto& aim = add_gun(unit, 0, -1);
+        aim.set_weapon(0, "Gun");
+        aim.set_firing_arc(-180.0f, 180.0f, 90.0f, -90.0f, 90.0f, 90.0f);
+        aim.set_target({10.0f, 0.0f, 0.0f}, 3.2f);
+        set_lua_handle(lua.raw(), "u", unit);
+        REQUIRE(lua.do_string("spin = CreateRotator(u, 1, 'y', nil, 50)"
+                              " hatch = CreateRotator(u, 1, 'x', 5, 100)")
+                    .ok());
+    }
+
+    std::string says(const char* expression) {
+        REQUIRE(lua.do_string(std::string("said = tostring(") + expression + ")").ok());
+        lua_getglobal(lua.raw(), "said");
+        std::string said = lua_tostring(lua.raw(), -1);
+        lua_pop(lua.raw(), 1);
+        return said;
+    }
+
+    std::vector<u32> pose_bits() const {
+        std::vector<u32> out;
+        for (const i32 bone : {0, 1}) {
+            for (const u32 b : bits(unit.bone_pose(bone).rotation)) {
+                out.push_back(b);
+            }
+        }
+        return out;
+    }
+};
+
+} // namespace
+
+TEST_CASE("A unit waiting for the parallel batch ticks its manipulators before anything else "
+          "reads or changes what they do",
+          "[pose][aim][pool]") {
+    struct Touch {
+        const char* name;
+        std::function<std::string(WaitingUnit&)> run;
+    };
+    const Touch touches[] = {
+        {"a script reads a manipulator",
+         [](WaitingUnit& w) { return w.says("spin:GetCurrentAngle()"); }},
+        {"a script changes a manipulator",
+         [](WaitingUnit& w) { return w.says("spin:SetSpeed(500) == spin"); }},
+        {"a script waits for a manipulator",
+         [](WaitingUnit& w) { return w.says("pcall(WaitFor, hatch)"); }},
+        {"a weapon asks its fire control",
+         [](WaitingUnit& w) {
+             return std::string(w.weapon->fire_control(w.unit)->on_target() ? "on" : "off");
+         }},
+        {"it is turned",
+         [](WaitingUnit& w) {
+             w.unit.set_orientation({0.0f, 1.0f, 0.0f, 0.0f});
+             return std::string();
+         }},
+        {"it is placed at once",
+         [](WaitingUnit& w) {
+             w.unit.place_now();
+             return std::string();
+         }},
+        {"it is warped to the ground",
+         [](WaitingUnit& w) {
+             w.unit.warp(&w.ground, {32.0f, 0.0f, 32.0f}, nullptr);
+             return w.unit.layer();
+         }},
+        {"it is stunned",
+         [](WaitingUnit& w) {
+             w.unit.set_stunned(1.0);
+             return std::string();
+         }},
+        {"it is unfinished",
+         [](WaitingUnit& w) {
+             w.unit.set_is_being_built(true);
+             return std::string();
+         }},
+        {"it dies",
+         [](WaitingUnit& w) {
+             w.unit.begin_dying();
+             return std::string();
+         }},
+        {"it is destroyed",
+         [](WaitingUnit& w) {
+             w.unit.mark_destroyed();
+             return std::string();
+         }},
+    };
+    for (const Touch& touch : touches) {
+        INFO(touch.name);
+        WaitingUnit in_place;
+        in_place.unit.tick_manipulators(0.1f, in_place.lua.raw());
+        const std::string want = touch.run(in_place);
+
+        WaitingUnit waiting;
+        std::vector<Unit*> deferred;
+        Unit::set_deferred_manip_sink(&deferred);
+        waiting.unit.tick_manipulators(0.1f, waiting.lua.raw());
+        Unit::set_deferred_manip_sink(nullptr);
+        CHECK(waiting.unit.manipulators_deferred());
+        const std::string got = touch.run(waiting);
+        for (Unit* unit : deferred) {
+            unit->run_deferred_pure_manipulators(0.1f);
+        }
+        CHECK(got == want);
+        CHECK(waiting.pose_bits() == in_place.pose_bits());
+        CHECK(waiting.says("spin:GetCurrentAngle()") == in_place.says("spin:GetCurrentAngle()"));
     }
 }
 
