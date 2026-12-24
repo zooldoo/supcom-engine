@@ -8,6 +8,7 @@
 #include "sim/lobby_net.hpp"
 #include "sim/lockstep_session.hpp"
 #include "sim/manipulator.hpp"
+#include "sim/reliable_udp.hpp"
 #include "sim/shield.hpp"
 #include "sim/sim_state.hpp"
 #include "sim/socket_platform.hpp"
@@ -17,6 +18,11 @@
 extern "C" {
 #include <lua.h>
 }
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/resource.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -600,3 +606,227 @@ TEST_CASE("Slow non-reading TCP client cannot block the host thread (2.5)", "[lo
     CHECK(at_alice.back() == bytes("still-alive"));
     osc::sim::net::close_socket(staller);
 }
+
+namespace {
+
+/// A connection to a host that says nothing unless told to.
+struct Lurker {
+    osc::sim::net::socket_t tcp = osc::sim::net::kInvalidSocket;
+    osc::sim::UdpSocketPort port;
+    osc::sim::ReliableUdp udp{port};
+    osc::u32 stream = 0;
+    bool closed = false;
+
+    Lurker() = default;
+    Lurker(const Lurker&) = delete;
+    Lurker& operator=(const Lurker&) = delete;
+    ~Lurker() { osc::sim::net::close_socket(tcp); }
+
+    void connect(osc::u16 to) {
+        if (g_transport == osc::sim::LobbyTransport::Tcp) {
+            tcp = connect_raw_tcp(to);
+            REQUIRE(tcp != osc::sim::net::kInvalidSocket);
+            REQUIRE(osc::sim::net::set_blocking(tcp, false));
+            return;
+        }
+        REQUIRE(port.open(0));
+        stream = udp.connect(*osc::sim::UdpAddress::parse("127.0.0.1", to), now_ms());
+        udp.pump(now_ms());
+    }
+    void send(const std::vector<osc::u8>& framed) {
+        if (g_transport == osc::sim::LobbyTransport::Tcp) {
+            REQUIRE(osc::sim::net::send_all(tcp, framed.data(), framed.size()));
+        } else {
+            REQUIRE(udp.send(stream, framed.data(), framed.size()));
+        }
+    }
+    bool open() const { return udp.state(stream) == osc::sim::ReliableUdp::State::Open; }
+    /// Whether the host has closed it, reading what it sent before.
+    bool dropped() {
+        if (g_transport == osc::sim::LobbyTransport::Udp) {
+            udp.pump(now_ms());
+            (void)udp.take_received(stream);
+            closed = closed || udp.state(stream) == osc::sim::ReliableUdp::State::Closed;
+            return closed;
+        }
+        char buffer[256];
+        for (;;) {
+            const int n = static_cast<int>(recv(tcp, buffer, sizeof(buffer), 0));
+            if (n > 0) continue;
+            closed = closed || n == 0 || !osc::sim::net::would_block();
+            return closed;
+        }
+    }
+};
+
+/// Poll the host at `at` and read the lurkers for a while.
+void settle(Side& host, osc::i64 at, const std::vector<std::unique_ptr<Lurker>>& lurkers) {
+    for (int i = 0; i < 20; ++i) {
+        const auto events = host.net.poll(at);
+        host.events.insert(host.events.end(), events.begin(), events.end());
+        for (const auto& l : lurkers) (void)l->dropped();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
+} // namespace
+
+TEST_CASE("A connection that never joins is closed; a quiet player is not", "[lobby][security]") {
+    g_transport = GENERATE(osc::sim::LobbyTransport::Tcp, osc::sim::LobbyTransport::Udp);
+    Side host("Host");
+    REQUIRE(host.net.host(0, 1));
+    Side alice("Alice");
+    REQUIRE(alice.net.join("127.0.0.1", host.net.port()));
+    REQUIRE(pump({&host, &alice}, [&] { return alice.net.joined(); }));
+
+    // One says nothing; one is slow to say Join
+    std::vector<std::unique_ptr<Lurker>> both;
+    both.push_back(std::make_unique<Lurker>());
+    both.push_back(std::make_unique<Lurker>());
+    Lurker& silent = *both[0];
+    Lurker& slow = *both[1];
+    for (auto& l : both) l->connect(host.net.port());
+    const osc::i64 start = now_ms();
+    settle(host, start, both);
+    if (g_transport == osc::sim::LobbyTransport::Udp) {
+        REQUIRE((silent.open() && slow.open()));
+    }
+
+    settle(host, start + LobbyNet::kJoinTimeoutMs - 1, both);
+    CHECK_FALSE(silent.dropped());
+    // Anything but Join: here a Ping
+    silent.send({9, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0});
+    slow.send(build_join_frame("Slow"));
+    settle(host, start + LobbyNet::kJoinTimeoutMs - 1, both);
+    CHECK(host.net.peers().size() == 2);
+
+    settle(host, start + LobbyNet::kJoinTimeoutMs + 1, both);
+    CHECK(silent.dropped());
+    CHECK_FALSE(slow.dropped());
+
+    settle(host, start + 100 * LobbyNet::kJoinTimeoutMs, both);
+    CHECK_FALSE(slow.dropped());
+    CHECK(host.net.peers().size() == 2);
+    CHECK_FALSE(host.saw(Kind::PeerLeft, alice.net.local_uid()));
+}
+
+TEST_CASE("Only so many connections wait to join, and a player still can", "[lobby][security]") {
+    g_transport = GENERATE(osc::sim::LobbyTransport::Tcp, osc::sim::LobbyTransport::Udp);
+    Side host("Host");
+    REQUIRE(host.net.host(0, 1));
+    const osc::i64 start = now_ms();
+    std::vector<std::unique_ptr<Lurker>> lurkers;
+    for (int i = 0; i < 48; ++i) {
+        lurkers.push_back(std::make_unique<Lurker>());
+        lurkers.back()->connect(host.net.port());
+        if (i % 8 == 7) settle(host, start, lurkers);
+    }
+    settle(host, start, lurkers);
+    const auto dropped =
+        std::count_if(lurkers.begin(), lurkers.end(), [](const auto& l) { return l->closed; });
+    CHECK(dropped == 16);
+    // The oldest make room
+    CHECK(lurkers.front()->closed);
+    CHECK_FALSE(lurkers.back()->closed);
+
+    Side alice("Alice");
+    REQUIRE(alice.net.join("127.0.0.1", host.net.port()));
+    CHECK(pump({&host, &alice}, [&] { return alice.net.joined(); }));
+}
+
+TEST_CASE("Game messages waiting for a game are bounded", "[lobby][security]") {
+    g_transport = GENERATE(osc::sim::LobbyTransport::Tcp, osc::sim::LobbyTransport::Udp);
+    Side host("Host");
+    REQUIRE(host.net.host(0, 1));
+    Side alice("Alice");
+    Side bob("Bob");
+    REQUIRE(alice.net.join("127.0.0.1", host.net.port()));
+    REQUIRE(bob.net.join("127.0.0.1", host.net.port()));
+    REQUIRE(pump({&host, &alice, &bob}, [&] {
+        return alice.net.joined() && bob.net.joined() && host.net.peers().size() == 2;
+    }));
+    const std::vector<Side*> all{&host, &alice, &bob};
+    const auto drain_for = [&](osc::i64 ms) { pump(all, [] { return false; }, ms); };
+
+    SECTION("a faster peer's frames wait for the game") {
+        for (int i = 0; i < 1000; ++i) alice.net.send_game(bytes("frame"));
+        drain_for(500);
+        CHECK(host.net.take_game().size() == 1000);
+        CHECK(bob.net.take_game().size() == 1000);
+        CHECK(host.net.peers().size() == 2);
+    }
+    SECTION("the host cuts off a peer that sends too many") {
+        const osc::u32 uid = alice.net.local_uid();
+        for (int i = 0; i < 3000; ++i) alice.net.send_game(bytes("frame"));
+        drain_for(1000);
+        CHECK(host.saw(Kind::PeerLeft, uid));
+        CHECK(host.net.take_game().size() <= 1024);
+        CHECK(bob.net.joined());
+    }
+    SECTION("or too many bytes") {
+        const osc::u32 uid = alice.net.local_uid();
+        const std::vector<osc::u8> big(1u << 20, 0x5A);
+        // One at a time, each waited for at Bob, whom the host relays it to
+        for (int i = 0; i < 24 && !host.saw(Kind::PeerLeft, uid); ++i) {
+            alice.net.send_game(big);
+            REQUIRE(pump(
+                all, [&] { return !bob.net.take_game().empty() || host.saw(Kind::PeerLeft, uid); },
+                10000));
+        }
+        CHECK(host.saw(Kind::PeerLeft, uid));
+        CHECK(host.net.take_game().size() <= 16);
+    }
+    SECTION("a client bounds what its host sends") {
+        for (int i = 0; i < 3000; ++i) host.net.send_game(bytes("frame"));
+        drain_for(1000);
+        CHECK(alice.saw(Kind::ConnectionFailed, 0));
+        CHECK(alice.net.take_game().size() <= 1024);
+    }
+    SECTION("and what it relays from each player, keeping the host") {
+        for (int batch = 0; batch < 30; ++batch) {
+            for (int i = 0; i < 100; ++i) bob.net.send_game(bytes("frame"));
+            drain_for(30);
+            (void)host.net.take_game();
+        }
+        drain_for(500);
+        CHECK(alice.net.joined());
+        CHECK(alice.net.take_game().size() == 1024);
+        // Taken, the next are kept again
+        bob.net.send_game(bytes("after"));
+        Frames at_alice;
+        std::vector<osc::u32> from;
+        CHECK(pump(all, [&] {
+            take(alice, at_alice, from);
+            return !at_alice.empty();
+        }));
+    }
+}
+
+#ifndef _WIN32
+TEST_CASE("A lobby's sockets may be numbered past select's sets", "[lobby][security]") {
+    g_transport = osc::sim::LobbyTransport::Tcp;
+    rlimit before{};
+    REQUIRE(getrlimit(RLIMIT_NOFILE, &before) == 0);
+    rlimit raised = before;
+    raised.rlim_cur = FD_SETSIZE + 64;
+    if (before.rlim_max < raised.rlim_cur) SKIP("the descriptor limit can't be raised");
+    REQUIRE(setrlimit(RLIMIT_NOFILE, &raised) == 0);
+    std::vector<int> held;
+    while (held.empty() || held.back() < FD_SETSIZE) {
+        const int fd = open("/dev/null", O_RDONLY);
+        REQUIRE(fd >= 0);
+        held.push_back(fd);
+    }
+    {
+        Side host("Host");
+        REQUIRE(host.net.host(0, 1));
+        Side alice("Alice");
+        REQUIRE(alice.net.join("127.0.0.1", host.net.port()));
+        REQUIRE(pump({&host, &alice}, [&] { return alice.net.joined(); }));
+        alice.net.broadcast(bytes("high"));
+        CHECK(pump({&host, &alice}, [&] { return host.saw(Kind::Data, 1); }));
+    }
+    for (const int fd : held) close(fd);
+    CHECK(setrlimit(RLIMIT_NOFILE, &before) == 0);
+}
+#endif

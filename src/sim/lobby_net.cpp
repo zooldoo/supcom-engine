@@ -148,6 +148,7 @@ struct Conn {
     static constexpr size_t kMaxWriteQueue = 4 * 1024 * 1024;
     bool connecting = false;       ///< a client's non-blocking connect, not yet done
     u32 uid = LobbyNet::kEveryone; ///< the host's: not yet joined
+    i64 accepted_at = 0;           ///< the host's
     std::string name;
     i64 last_heard = -1;
     u32 ping_ms = 0;
@@ -259,22 +260,9 @@ void read_all(std::vector<Conn*>& conns) {
         }
     }
     for (;;) {
-        fd_set fds;
-        FD_ZERO(&fds);
-        socket_t maxfd = 0;
-        bool any = false;
-        for (Conn* c : conns) {
-            if (c->udp || !c->open() || c->connecting) continue;
-            FD_SET(c->fd, &fds);
-            maxfd = std::max(maxfd, c->fd);
-            any = true;
-        }
-        if (!any) return;
-        timeval tv{0, 0};
-        if (select(static_cast<int>(maxfd) + 1, &fds, nullptr, nullptr, &tv) <= 0) return;
         bool progressed = false;
         for (Conn* c : conns) {
-            if (c->udp || !c->open() || c->connecting || !FD_ISSET(c->fd, &fds)) continue;
+            if (c->udp || !c->open() || c->connecting || !net::readable(c->fd)) continue;
             u8 tmp[4096];
             const int n =
                 static_cast<int>(recv(c->fd, reinterpret_cast<char*>(tmp), sizeof(tmp), 0));
@@ -300,6 +288,14 @@ void read_all(std::vector<Conn*>& conns) {
 } // namespace
 
 struct LobbyNet::Impl {
+    /// Connections that have not sent Join; a lobby holds 16 players.
+    static constexpr size_t kMaxUnjoined = 32;
+    // Per sender, until a game takes them. A peer runs at most 200 frames
+    // ahead of a game that hasn't started (LockstepSession::lead_cap), and one
+    // message may be kMaxWireMessage.
+    static constexpr size_t kMaxGameMessages = 1024;
+    static constexpr size_t kMaxGameBytes = 4 * size_t{kMaxWireMessage};
+
     std::string local_name;
     u32 max_connections = 0;
     u32 local_uid = 0;
@@ -326,6 +322,11 @@ struct LobbyNet::Impl {
     std::vector<LobbyPeer> peers;
     std::vector<LobbyEvent> pending; ///< events from calls between polls
     std::vector<NetMessage> game_inbox; ///< game frames, for take_game
+    struct GameQueued {
+        size_t messages = 0;
+        size_t bytes = 0;
+    };
+    std::map<u32, GameQueued> game_queued; ///< game_inbox's, by sender
 
     ~Impl() {
         for (Conn& c : conns) c.close();
@@ -365,6 +366,33 @@ struct LobbyNet::Impl {
     void tell_others(u32 except, const std::vector<u8>& msg) {
         for (Conn& c : conns)
             if (c.open() && c.uid != kEveryone && c.uid != except) c.send(msg);
+    }
+
+    /// The host, after reading: close those past their time to Join, and the
+    /// oldest of more than may wait.
+    void close_unjoined(i64 now) {
+        const auto unjoined = [](const Conn& c) { return c.open() && c.uid == kEveryone; };
+        auto waiting = static_cast<size_t>(std::count_if(conns.begin(), conns.end(), unjoined));
+        for (Conn& c : conns) {
+            if (!unjoined(c)) continue;
+            if (waiting > kMaxUnjoined || now - c.accepted_at > kJoinTimeoutMs) {
+                c.close();
+                --waiting;
+            }
+        }
+    }
+
+    /// Keep a game frame for take_game. False when its sender has too many
+    /// waiting already.
+    bool queue_game(u32 from, std::vector<u8> payload) {
+        GameQueued& q = game_queued[from];
+        if (q.messages >= kMaxGameMessages || q.bytes + payload.size() > kMaxGameBytes) {
+            return false;
+        }
+        ++q.messages;
+        q.bytes += payload.size();
+        game_inbox.push_back({from, std::move(payload)});
+        return true;
     }
 
     void host_poll(i64 now, std::vector<LobbyEvent>& events);
@@ -503,6 +531,7 @@ void LobbyNet::send_game(const std::vector<u8>& payload) {
 std::vector<NetMessage> LobbyNet::take_game() {
     std::vector<NetMessage> frames;
     std::swap(frames, impl_->game_inbox);
+    impl_->game_queued.clear();
     return frames;
 }
 
@@ -540,20 +569,16 @@ std::vector<LobbyEvent> LobbyNet::poll(i64 now_ms) {
 }
 
 void LobbyNet::Impl::host_poll(i64 now, std::vector<LobbyEvent>& events) {
-    // Accept whoever is waiting (until the game starts)
-    while (listen_fd != kInvalidSocket) {
-        fd_set fds;
-        FD_ZERO(&fds);
-        FD_SET(listen_fd, &fds);
-        timeval tv{0, 0};
-        if (select(static_cast<int>(listen_fd) + 1, &fds, nullptr, nullptr, &tv) <= 0) break;
+    // Accept whoever is waiting (until the game starts), so many a poll
+    for (size_t n = 0; n < kMaxUnjoined && listen_fd != kInvalidSocket; ++n) {
+        if (!net::readable(listen_fd)) break;
         socket_t s = accept(listen_fd, nullptr, nullptr);
         if (s == kInvalidSocket) break;
         net::set_blocking(s, false);
         net::configure_stream(s);
         Conn c;
         c.fd = s;
-        c.last_heard = now;
+        c.accepted_at = c.last_heard = now;
         conns.push_back(std::move(c));
     }
     if (udp) {
@@ -565,7 +590,7 @@ void LobbyNet::Impl::host_poll(i64 now, std::vector<LobbyEvent>& events) {
             Conn c;
             c.udp = udp.get();
             c.stream = id;
-            c.last_heard = now;
+            c.accepted_at = c.last_heard = now;
             conns.push_back(std::move(c));
         }
     }
@@ -583,6 +608,7 @@ void LobbyNet::Impl::host_poll(i64 now, std::vector<LobbyEvent>& events) {
             host_frame(conns[i], f, now, events);
         }
     }
+    close_unjoined(now);
     // Those gone: the others hear of it
     for (Conn& c : conns) {
         if (c.open() || c.uid == kEveryone) continue;
@@ -687,7 +713,11 @@ void LobbyNet::Impl::host_frame(Conn& c, const std::vector<u8>& f, i64 now,
         (void)r.u32v(); // as Data: the connection says who
         const auto payload = r.bytes();
         if (!payload || c.uid == kEveryone) return;
-        game_inbox.push_back({c.uid, *payload});
+        if (!queue_game(c.uid, *payload)) {
+            spdlog::warn("[lobby] player {} sent more game messages than may wait; closing", c.uid);
+            c.close();
+            return;
+        }
         tell_others(c.uid, Writer(Msg::Game).u32v(c.uid).bytes(*payload).out());
         return;
     }
@@ -847,7 +877,13 @@ void LobbyNet::Impl::client_poll(i64 now, std::vector<LobbyEvent>& events) {
         case Msg::Game: {
             const auto from = r.u32v();
             const auto payload = r.bytes();
-            if (from && payload) game_inbox.push_back({*from, *payload});
+            // The host's own past the limit ends the connection; another's,
+            // which it relayed, is dropped
+            if (from && payload && host.open() && find_peer(*from) &&
+                !queue_game(*from, *payload) && *from == host_uid) {
+                spdlog::warn("[lobby] the host sent more game messages than may wait; closing");
+                host.close();
+            }
             break;
         }
         case Msg::Ping: {

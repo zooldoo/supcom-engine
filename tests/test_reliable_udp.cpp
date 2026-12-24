@@ -361,6 +361,33 @@ TEST_CASE("ReliableUdp caps flood streams and stays fast with O(1) lookup", "[ud
     CHECK(p.host.state(p.to_joiner) == State::Open);
 }
 
+TEST_CASE("Closed reliable UDP streams whose peers never answer don't keep new ones out",
+          "[udp][security]") {
+    Pair p;
+    std::vector<u32> closed;
+    for (osc::u16 port = 10000; port < 10000 + ReliableUdp::kMaxStreams; ++port) {
+        p.net.send(UdpAddress{0x0A000001u, port}, kHost, {0xA7, 1, 1, 0, 0, 0});
+    }
+    p.host.pump(p.net.now);
+    const u8 byte = 1;
+    for (const u32 id : p.host.take_accepted()) {
+        REQUIRE(p.host.send(id, &byte, 1));
+        p.host.close(id);
+        closed.push_back(id);
+    }
+    REQUIRE(closed.size() == ReliableUdp::kMaxStreams);
+
+    // Data from the peer of the newest: nothing reads a closed stream
+    const UdpAddress last{0x0A000001u, 10000 + ReliableUdp::kMaxStreams - 1};
+    p.net.send(last, kHost, {0xA7, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 42});
+    p.net.now += 10;
+    p.host.pump(p.net.now);
+    CHECK(p.host.take_received(closed.back()).empty());
+
+    p.to_host = p.joiner.connect(kHost, p.net.now);
+    CHECK(p.run(100, [&] { return p.to_joiner != 0 && p.joiner.state(p.to_host) == State::Open; }));
+}
+
 TEST_CASE("ReliableUdp measures RTT, recovers single dropped frames early, and ignores bad bundles",
           "[udp]") {
     // Deterministic 10ms one-way latency (20ms RTT), with a controlled one-shot drop.
