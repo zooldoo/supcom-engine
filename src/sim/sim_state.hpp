@@ -572,10 +572,21 @@ public:
     /// outright, as is (before the sources are known) the army the source
     /// plays.
     void terminate_command_source(u32 source);
-    /// The game's CheatsEnabled option.
+    /// The name of the player whose commands come from `source`; not saved.
+    void set_command_source_name(u32 source, std::string name) {
+        command_source_names_[source] = std::move(name);
+    }
+    /// Moho's Sim::GetCurrentCommandSourceName: the running source's player,
+    /// "???" without one.
+    std::string current_command_source_name() const;
+    /// Moho's sim_ReportCheats, for the process: cheats_enabled() names the
+    /// cheater with cheats on too.
+    static bool report_cheats() { return report_cheats_; }
+    static void set_report_cheats(bool on) { report_cheats_ = on; }
+    /// Whether the game may cheat (sim::cheats_allowed).
     void set_cheats_enabled(bool on) { cheats_enabled_ = on; }
-    /// Moho's Sim::CheatsEnabled: whether cheats are on, logging the running
-    /// source's attempt either way.
+    /// Moho's Sim::CheatsEnabled: whether cheats are on, warning of the running
+    /// source's attempt with them off, or on with sim_ReportCheats set.
     bool cheats_enabled();
     /// Whether cheats are on, unlogged (the user session's copy of it).
     bool cheats_option() const { return cheats_enabled_; }
@@ -1437,6 +1448,8 @@ private:
     std::map<i32, std::set<u32>> army_sources_;  // army -> its command sources
     u32 current_command_source_ = kEngineSource; // see current_command_source
     bool cheats_enabled_ = false;
+    std::map<u32, std::string> command_source_names_; // see set_command_source_name
+    inline static std::atomic<bool> report_cheats_{false};
     i32 sync_army_ = -1;
     bool xml_army_stats_requested_ = false; // see request_xml_army_stats
     /// See debug_selection: Moho's Sim::mSyncFilter.maskB, local to each peer,
