@@ -65,7 +65,8 @@ public:
     void send_frame();
 
     /// Phase 2: ingest peers' frames (commands + confirmations + checksums),
-    /// then advance the sim while every peer has confirmed the next beat.
+    /// then advance the sim while every peer has confirmed the next beat, at
+    /// most kMaxBeatsPerCall; the rest run in the next calls.
     void receive_and_advance();
 
     u32 local_source() const { return local_source_; }
@@ -87,6 +88,10 @@ public:
     /// adapts to it); past this, a peer waits for the others, and the game
     /// runs at the slowest peer's pace rather than dropping it.
     static constexpr u32 kMaxLead = 20;
+    /// The beats one receive_and_advance runs at most. A round brings one beat
+    /// from each peer, so two is the least that catches up: a full lead of
+    /// ready beats is gone in as long as it takes to play.
+    static constexpr u32 kMaxBeatsPerCall = 2;
 
     // --- Peer drop, by agreement (M198b) ---
     // A peer is dropped only when every survivor has ejected it (below): a
