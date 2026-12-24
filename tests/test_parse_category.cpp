@@ -299,3 +299,45 @@ TEST_CASE("A selection of any size is offered what all its units can build", "[c
     run("table.insert(selection, CreateUnit('tank', 1, 10, 0, 10))");
     CHECK(offered("selection").empty());
 }
+
+TEST_CASE("Blueprints come in id order whatever order they were registered in", "[category]") {
+    constexpr int kBots = 40;
+    const auto id_of = [](int i) { return "bot" + std::to_string(100 + i); };
+    const auto listed = [&](CategoryWorld& w, bool reversed) {
+        lua_State* L = w.state.raw();
+        for (int i = 0; i < kBots; ++i) {
+            const std::string id = id_of(reversed ? kBots - 1 - i : i);
+            REQUIRE(w.state.do_string("return {BlueprintId = '" + id + "', Categories = {'BOT'}}")
+                        .ok());
+            w.store.register_blueprint(L, osc::blueprints::BlueprintType::Unit, lua_gettop(L));
+            lua_pop(L, 1);
+        }
+        w.store.expose_to_lua(L);
+        REQUIRE(w.state
+                    .do_string("__units = table.concat(EntityCategoryGetUnitList(categories.BOT), "
+                               "' ')\n"
+                               "local keys = {}\n"
+                               "for id in pairs(__blueprints) do table.insert(keys, id) end\n"
+                               "__keys = table.concat(keys, ' ')")
+                    .ok());
+        std::pair<std::string, std::string> out;
+        lua_getglobal(L, "__units");
+        out.first = lua_tostring(L, -1);
+        lua_getglobal(L, "__keys");
+        out.second = lua_tostring(L, -1);
+        lua_pop(L, 2);
+        return out;
+    };
+    CategoryWorld forward;
+    CategoryWorld backward;
+    const auto [forward_units, forward_keys] = listed(forward, false);
+    const auto [backward_units, backward_keys] = listed(backward, true);
+
+    std::string by_id = id_of(0);
+    for (int i = 1; i < kBots; ++i) {
+        by_id += " " + id_of(i);
+    }
+    CHECK(forward_units == by_id);
+    CHECK(backward_units == by_id);
+    CHECK(forward_keys == backward_keys);
+}

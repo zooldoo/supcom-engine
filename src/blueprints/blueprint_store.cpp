@@ -34,6 +34,17 @@ void push_fresh_copy(lua_State* L, int idx) {
     }
 }
 
+// The map's own order differs between standard libraries, and scripts see it
+template <typename Map> auto in_id_order(Map& blueprints) {
+    std::vector<decltype(&blueprints.begin()->second)> entries;
+    entries.reserve(blueprints.size());
+    for (auto& [id, entry] : blueprints) {
+        entries.push_back(&entry);
+    }
+    std::ranges::sort(entries, {}, &BlueprintEntry::id);
+    return entries;
+}
+
 } // namespace
 
 const char* blueprint_type_name(BlueprintType type) {
@@ -154,9 +165,9 @@ const BlueprintEntry* BlueprintStore::find_effect(std::string_view name, Bluepri
 std::vector<const BlueprintEntry*> BlueprintStore::get_all(
     BlueprintType type) const {
     std::vector<const BlueprintEntry*> result;
-    for (const auto& [id, entry] : blueprints_) {
-        if (entry.type == type) {
-            result.push_back(&entry);
+    for (const BlueprintEntry* entry : in_id_order(blueprints_)) {
+        if (entry->type == type) {
+            result.push_back(entry);
         }
     }
     return result;
@@ -240,11 +251,11 @@ void BlueprintStore::log_statistics() const {
 }
 
 void BlueprintStore::copy_lua_tables(lua_State* L) {
-    for (auto& [id, entry] : blueprints_) {
-        lua_rawgeti(L, LUA_REGISTRYINDEX, entry.lua_ref);
+    for (BlueprintEntry* entry : in_id_order(blueprints_)) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, entry->lua_ref);
         push_fresh_copy(L, lua_gettop(L));
-        luaL_unref(L, LUA_REGISTRYINDEX, entry.lua_ref);
-        entry.lua_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+        luaL_unref(L, LUA_REGISTRYINDEX, entry->lua_ref);
+        entry->lua_ref = luaL_ref(L, LUA_REGISTRYINDEX);
         lua_pop(L, 1);
     }
     ++mutation_epoch_;
@@ -253,9 +264,9 @@ void BlueprintStore::copy_lua_tables(lua_State* L) {
 void BlueprintStore::expose_to_lua(lua_State* L) const {
     // Build a Lua table: __blueprints[bp_id] = bp_table
     lua_newtable(L);
-    for (const auto& [id, entry] : blueprints_) {
-        lua_pushstring(L, id.c_str());
-        lua_rawgeti(L, LUA_REGISTRYINDEX, entry.lua_ref);
+    for (const BlueprintEntry* entry : in_id_order(blueprints_)) {
+        lua_pushstring(L, entry->id.c_str());
+        lua_rawgeti(L, LUA_REGISTRYINDEX, entry->lua_ref);
         lua_settable(L, -3);
     }
     // Set as global __blueprints (use rawset to bypass strict mode)
