@@ -311,6 +311,14 @@ TEST_CASE("PlayTutorialVO plays a cue, or answers nil", "[ui][audio]") {
               .find("PlayTutorialVO(params)\n  expected 1 args, but got 2") != std::string::npos);
 }
 
+TEST_CASE("PlayTutorialVO raises for what isn't a sound", "[ui][audio]") {
+    UiGame g;
+    for (const char* value : {"nil", "5", "'Intro'", "{}", "{Bank = 'Tutorial'}"}) {
+        CHECK(run(g.ui, std::string("PlayTutorialVO(") + value + ")")
+                  .find("Expected a game object.") != std::string::npos);
+    }
+}
+
 TEST_CASE("EngineStartSplashScreens starts the splash state", "[ui]") {
     UiGame g;
     const auto before = osc::ui_state();

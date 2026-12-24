@@ -4528,9 +4528,12 @@ static int l_PlayTutorialVO(lua_State* L) {
     if (lua_gettop(L) != 1) {
         return arg_count_error(L, "PlayTutorialVO(params)", 1, lua_gettop(L));
     }
-    auto* mgr = get_sound_mgr(L);
     std::string bank, cue;
-    if (!mgr || !sound_arg(L, 1, bank, cue)) {
+    if (!extract_sound_table(L, 1, bank, cue)) {
+        return luaL_error(L, "Expected a game object. (Did you call with '.' instead of ':'?)");
+    }
+    auto* mgr = get_sound_mgr(L);
+    if (!mgr) {
         lua_pushnil(L);
         return 1;
     }
