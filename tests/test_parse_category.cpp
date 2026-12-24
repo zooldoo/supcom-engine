@@ -341,3 +341,35 @@ TEST_CASE("Blueprints come in id order whatever order they were registered in", 
     CHECK(backward_units == by_id);
     CHECK(forward_keys == backward_keys);
 }
+
+TEST_CASE("GetUnitCommandData lists orders in one order", "[category][ui]") {
+    osc::GameStateManager game;
+    game.transition_to(osc::GameState::LOADING, nullptr);
+    CategoryWorld w;
+    osc::ui::UIControlRegistry controls;
+    osc::lua::register_ui_bindings(w.state, controls);
+    w.sim.add_army("ARMY_1", "ARMY_1");
+    lua_State* L = w.state.raw();
+    lua_pushstring(L, "__osc_game_state_mgr");
+    lua_pushlightuserdata(L, &game);
+    lua_rawset(L, LUA_REGISTRYINDEX);
+
+    REQUIRE(w.state.do_string("commander = CreateUnit('acu', 1, 10, 0, 10) return commander").ok());
+    lua_pushstring(L, "_c_object");
+    lua_rawget(L, -2);
+    auto* unit = static_cast<osc::sim::Unit*>(lua_touserdata(L, -1));
+    lua_pop(L, 2);
+    REQUIRE(unit);
+    // Overcharge and the silo build share a slot, as do Tactical and Teleport
+    for (const char* cap : {"RULEUCC_SiloBuildTactical", "RULEUCC_Teleport", "RULEUCC_Tactical",
+                            "RULEUCC_Overcharge", "RULEUCC_Attack", "RULEUCC_Move"}) {
+        unit->add_command_cap(cap);
+    }
+    REQUIRE(
+        w.state.do_string("__orders = table.concat(GetUnitCommandData({commander}), ' ')").ok());
+    lua_getglobal(L, "__orders");
+    CHECK(std::string(lua_tostring(L, -1)) ==
+          "RULEUCC_Move RULEUCC_Attack RULEUCC_Overcharge RULEUCC_Tactical RULEUCC_Teleport "
+          "RULEUCC_SiloBuildTactical");
+    lua_pop(L, 1);
+}

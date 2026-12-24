@@ -3063,9 +3063,11 @@ static int l_GetUnitCommandData(lua_State* L) {
 
     // Fill orders table
     int oidx = 1;
-    for (const auto& cap : common_caps) {
-        lua_pushstring(L, cap.c_str());
-        lua_rawseti(L, orders_tbl, oidx++);
+    for (const char** cap = all_caps; *cap; ++cap) {
+        if (common_caps.count(*cap)) {
+            lua_pushstring(L, *cap);
+            lua_rawseti(L, orders_tbl, oidx++);
+        }
     }
 
     // Toggle caps: these become toggle buttons in the UI
