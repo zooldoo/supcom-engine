@@ -4,6 +4,7 @@
 #include "core/types.hpp"
 #include "sim/entity_id.hpp"
 
+#include <array>
 #include <deque>
 #include <map>
 #include <optional>
@@ -53,6 +54,22 @@ using core::copy_lua_value;
 /// army stats and the blueprints in `sim_L`, the sim's state; it changes
 /// neither.
 std::string army_stats_xml(lua_State* sim_L, const sim::SimState& sim);
+
+/// What the UI knows of an army that the sim may change, as of a beat (Moho's
+/// SSTIArmyVariableData).
+struct UserArmyData {
+    i32 faction = 0; ///< the brain's, 1-based
+    std::array<u8, 3> color{};
+    bool human = false;
+    bool out_of_game = false;
+    bool show_score = false;
+    std::optional<std::vector<u32>> command_sources; ///< none before the session numbers them
+};
+
+/// Every army's data as the last beat delivered to `ui_L` brought it (Moho's
+/// CWldSession::userArmies); before the game's first, as its sim has it now.
+/// By army index; valid until the next beat or call.
+const std::vector<UserArmyData>& user_armies(lua_State* ui_L);
 
 /// Flat C++ arena carrying one beat's plain-data Sync graph from sim_L to ui_L
 /// without an intermediate Lua VM or stop-the-world GC on the sim thread.
@@ -131,6 +148,7 @@ struct SyncPacket {
     std::optional<i32>
         focus_army_changed; ///< 0-based army (-1 observer) from Sync.FocusArmyChanged.new
     std::optional<ArmyStatsSnapshot> army_stats_tree;
+    std::optional<std::vector<UserArmyData>> armies;
     std::vector<std::string> print_lines;
     std::string xml_army_stats;
 
@@ -141,6 +159,7 @@ struct SyncPacket {
         root = Value{};
         focus_army_changed.reset();
         army_stats_tree.reset();
+        armies.reset();
         print_lines.clear();
         xml_army_stats.clear();
     }
@@ -161,7 +180,7 @@ public:
     /// for one (army_stats_xml), then ResetSyncTable(). A null ui_L leaves the UI state alone.
     void queue(lua_State* sim_L, lua_State* ui_L);
     /// Between jobs, take the UI's selection and focus request for the sim thread's next
-    /// queue().
+    /// queue(), and give a UI no beat has reached yet its armies.
     void prepare_threaded(lua_State* sim_L, lua_State* ui_L);
     bool pending() const { return !packets_.empty(); }
     /// Moho's CWldSession::DoBeat: the oldest queued Sync becomes the user state's, then its
