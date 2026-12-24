@@ -1758,11 +1758,23 @@ void Unit::set_consumption_active(bool on, ArmyBrain* army) {
     if (!economy_ && !on) return;
     auto& ec = economy();
     ec.consumption_active = on;
+    write_consumption_cost(on);
     const EconValue& held = ec.consumption_request.granted;
     if (!on && army && (held.mass > 0.0f || held.energy > 0.0f)) {
         constexpr f64 dt = SimState::SECONDS_PER_TICK;
         army->bank(held.mass / dt, held.energy / dt);
     }
+}
+
+void Unit::set_maintenance_cost(EconValue per_tick) {
+    if (has_economy() || per_tick.mass != 0.0f || per_tick.energy != 0.0f) {
+        economy().maintenance_cost = per_tick;
+    }
+}
+
+void Unit::write_consumption_cost(bool active) {
+    const EconValue rate = active ? economy_ro().script_consumption : EconValue{};
+    set_maintenance_cost({rate.mass * 0.1f, rate.energy * 0.1f});
 }
 
 void Unit::award_reclaim(ArmyBrain* army, f32 taken, f32 rate) {
@@ -7126,6 +7138,7 @@ void Unit::prepare_silo_build(lua_State* L) {
 
 void Unit::lay_silo_segment(bool billed) {
     SiloBuild& b = silo_->silo_build;
+    set_maintenance_cost(b.segment_cost);
     const std::optional<EconValue> paid =
         billed ? economy().silo_request.take() : std::optional<EconValue>{EconValue{}};
     if (paid) {
@@ -7178,6 +7191,7 @@ void Unit::set_silo_upkeep(EconValue per_tick) {
     auto& ec = economy();
     ec.silo_mass = static_cast<f64>(per_tick.mass) / SimState::SECONDS_PER_TICK;
     ec.silo_energy = static_cast<f64>(per_tick.energy) / SimState::SECONDS_PER_TICK;
+    ec.maintenance_cost = per_tick;
 }
 
 void Unit::abandon_silo_build() {
