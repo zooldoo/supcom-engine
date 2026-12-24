@@ -748,3 +748,34 @@ TEST_CASE("A freed unit leaves every platoon that holds it", "[sim][platoon]") {
     CHECK(borrowed->unit_ids() == std::vector<EntityId>{made[2]});
     CHECK(borrowed->get_unit_squad(made[2]) == "Attack");
 }
+
+TEST_CASE("A destroyed platoon's target priority tables are released", "[sim][platoon][lua]") {
+    TankWorld w;
+    w.run(R"(
+        held = setmetatable({}, {__mode = 'v'})
+        function give(p)
+            local by_squad, whole = {'by squad'}, {'whole'}
+            p:SetPrioritizedTargetList('Attack', by_squad)
+            p:SetPrioritizedTargetList(whole)
+            table.insert(held, by_squad)
+            table.insert(held, whole)
+        end
+        function count()
+            collectgarbage()
+            local n = 0
+            for _ in pairs(held) do n = n + 1 end
+            return n
+        end
+        disbanded = brain:MakePlatoon('', '')
+        destroyed = brain:MakePlatoon('', '')
+        emptied = brain:MakePlatoon('', '')
+        kept = brain:MakePlatoon('', '')
+        kept:UniquelyNamePlatoon('Kept')
+        for _, p in ipairs({disbanded, destroyed, emptied, kept}) do give(p) end
+        assert(count() == 8, count())
+        brain:DisbandPlatoon(disbanded)
+        destroyed:Destroy()
+    )");
+    w.sim.tick(); // the emptied platoon goes too: unnamed, with no unit
+    w.run("assert(count() == 2, count())");
+}
