@@ -1831,7 +1831,9 @@ void Renderer::inject_map_border(lua_State* L, const std::vector<std::string>& m
 void Renderer::clear_scene() {
     clear_dispatch();
     uploads_.finish();
-    vkDeviceWaitIdle(device_);
+    if (device_ != VK_NULL_HANDLE) {
+        vkDeviceWaitIdle(device_);
+    }
     feedback_blips_.clear();         // the old world's order marks
     selection_renderer_.clear_blinky_boxes(); // and its blinking units
     range_blueprints_.clear();       // read again from the next UI state
@@ -1845,8 +1847,7 @@ void Renderer::clear_scene() {
     minimap_meshes_gathered_ = false;
     has_active_carto_ = false;
     minimap_record_slot_.reset();
-    mesh_cache_.forget_reaches(); // the next map's blueprints
-    mesh_cache_.invalidate_textures();
+    mesh_cache_.destroy(device_, allocator_); // the next game's blueprints
     water_renderer_.clear();
     sky_renderer_.clear();
     cartographic_.clear(texture_cache_);
