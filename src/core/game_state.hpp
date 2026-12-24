@@ -62,8 +62,14 @@ public:
     /// normal). The sim runs at 10^(rate / 10) times normal.
     i32 sim_rate() const { return sim_rate_; }
     void set_sim_rate(i32 rate);
+    /// The rate as SetGameSpeed asked for it (Moho's GetSimRateRequested);
+    /// the sim runs at it held to kMinSimRate..`limit`.
+    i32 requested_sim_rate() const { return requested_sim_rate_; }
+    void request_sim_rate(i32 rate, i32 limit);
     static constexpr i32 kMinSimRate = -10;
     static constexpr i32 kMaxSimRate = 50;
+    /// The original exe's fastest; FAF's patch (DelClampMaxSimRate) makes it kMaxSimRate.
+    static constexpr i32 kRetailMaxSimRate = 10;
     /// The sim's speed, from the rate.
     f64 speed() const { return speed_; }
     bool game_over() const { return game_over_; }
@@ -89,6 +95,7 @@ private:
     bool game_over_ = false;
     bool sim_stopped_ = false;
     i32 sim_rate_ = 0;
+    i32 requested_sim_rate_ = 0;
     f64 speed_ = 1.0;
     u32 part_tick_ = 0;
     f64 tick_part_ = 0.0;
