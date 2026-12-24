@@ -2181,7 +2181,7 @@ void Unit::take_attached_step(f64 dt, SimContext& ctx) {
 void Unit::stay_aboard(f64 dt, SimContext& ctx) {
     Entity* carrier = ctx.registry.find(transport_id_);
     if (!carrier || !carrier->is_unit()) {
-        transport_id_ = EntityId();
+        set_transport_id(EntityId());
         set_unit_state("Attached", false);
         return;
     }

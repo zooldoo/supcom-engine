@@ -107,7 +107,7 @@ void Unit::remove_from_storage(Unit& unit, EntityRegistry& registry, lua_State* 
     unit.call_lua_method_with_entity(L, "OnRemoveFromStorage", this);
     forget_stored(id);
     if (!live_unit(registry, id)) return;
-    unit.transport_id_ = EntityId();
+    unit.set_transport_id(EntityId());
     unit.set_unit_state("Attached", false);
 
     // Out at the next launch bone, facing as it does (else at the carrier).

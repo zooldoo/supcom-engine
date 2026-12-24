@@ -498,3 +498,99 @@ TEST_CASE("W7-S4 tracking projectiles and LineColliderGrid delta invalidation ma
     CHECK(p_triggers == s_triggers);
     CHECK(p_csums == s_csums);
 }
+
+TEST_CASE("A shot hits a unit that stopped being carried earlier in the tick, with the worker pool "
+          "and without it",
+          "[projectile][transport][pool]") {
+    struct PoolRestore {
+        ~PoolRestore() { osc::WorkerPool::instance().set_enabled(true); }
+    } restore;
+    osc::WorkerPool::instance().set_enabled(true);
+
+    const bool stored = GENERATE(false, true);
+    INFO((stored ? "taken out of storage" : "its transport gone"));
+
+    struct LuaGuard {
+        lua_State* L = lua_open();
+        ~LuaGuard() { lua_close(L); }
+    };
+    struct Release {
+        osc::sim::SimState* sim;
+        osc::sim::Unit* carrier;
+        osc::sim::Unit* cargo;
+    };
+
+    const auto hits = [stored](bool serial) {
+        LuaGuard g;
+        osc::sim::SimState sim(g.L, nullptr);
+        sim.set_force_serial_projectiles(serial);
+        osc::map::Heightmap hm(256, 256, 1.0f / 128.0f, std::vector<osc::u16>(257 * 257, 1000));
+        sim.set_terrain(std::make_unique<osc::map::Terrain>(std::move(hm), 0.0f, false));
+        sim.build_pathfinding_grid();
+        sim.build_spatial_grid();
+        sim.add_army("ARMY_1", "ARMY_1");
+        sim.add_army("ARMY_2", "ARMY_2");
+        sim.set_fog_of_war("none");
+        sim.set_victory_condition("sandbox");
+        EntityRegistry& reg = sim.entity_registry();
+
+        const auto unit = [&](bool collides, const char* motion) {
+            auto u = std::make_unique<osc::sim::Unit>();
+            u->set_army(1);
+            u->set_motion_type(motion);
+            u->set_position({128.0f, 40.0f, 128.0f});
+            if (collides) {
+                u->set_collision_shape(
+                    {osc::sim::CollisionShapeType::BOX, 0.0f, 0.0f, 0.0f, 2.0f, 2.0f, 2.0f});
+            }
+            u->set_max_health(100.0f);
+            u->set_health(100.0f);
+            return static_cast<osc::sim::Unit*>(reg.find(reg.register_entity(std::move(u))));
+        };
+        const auto shot = [&](f32 x, f32 y, f32 z) {
+            auto p = std::make_unique<Projectile>();
+            p->set_army(0);
+            p->set_position({x, y, z});
+            p->velocity = {40.0f, 0.0f, 0.0f};
+            p->lifetime_end = 1000000;
+            return static_cast<Projectile*>(reg.find(reg.register_entity(std::move(p))));
+        };
+
+        // The shots ahead of it in the tick have the batch computed before the unit is set free.
+        for (int i = 0; i < 40; ++i) {
+            shot(20.0f, 60.0f, 20.0f + static_cast<f32>(i) * 5.0f);
+        }
+        osc::sim::Unit* carrier = unit(false, "RULEUMT_None");
+        osc::sim::Unit* cargo = unit(true, "RULEUMT_Land");
+        const Projectile* last = shot(126.0f, 40.0f, 128.0f);
+        Release release{&sim, carrier, cargo};
+        if (stored) {
+            carrier->add_to_storage(*cargo, reg, g.L);
+            lua_newtable(g.L);
+            carrier->set_lua_table_ref(luaL_ref(g.L, LUA_REGISTRYINDEX));
+            lua_pushlightuserdata(g.L, &release);
+            lua_pushcclosure(
+                g.L,
+                [](lua_State* L) -> int {
+                    const auto* r = static_cast<Release*>(lua_touserdata(L, lua_upvalueindex(1)));
+                    r->carrier->remove_from_storage(*r->cargo, r->sim->entity_registry(), L);
+                    return 0;
+                },
+                1);
+            sim.economy_events()
+                .create(carrier->entity_id(), 0.0, 0.0, 0.1)
+                ->set_callback_ref(luaL_ref(g.L, LUA_REGISTRYINDEX));
+        } else {
+            cargo->set_transport_id(carrier->entity_id());
+            reg.unregister_entity(carrier->entity_id());
+        }
+        reg.advance_coords();
+        REQUIRE(cargo->transport_id());
+        sim.tick();
+        REQUIRE_FALSE(cargo->transport_id());
+        return last->impact_entity_id == cargo->entity_id();
+    };
+
+    CHECK(hits(true));
+    CHECK(hits(false));
+}
