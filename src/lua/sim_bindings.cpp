@@ -1909,12 +1909,14 @@ namespace {
 /// weapons that recursively call DamageArea).
 struct BlastScratch {
     std::vector<sim::EntityId> near;
+    std::vector<std::pair<sim::EntityId, sim::Entity*>> shields;
     std::vector<Cover> covers;
     std::vector<sim::EntityId> candidates;
     std::vector<std::pair<sim::EntityId, f32>> hits;
 
     void clear() {
         near.clear();
+        shields.clear();
         covers.clear();
         candidates.clear();
         hits.clear();
@@ -1975,6 +1977,7 @@ static void deal_blast(lua_State* L, sim::SimState& sim, const Blast& blast) {
 
     BlastScratchGuard scratch_guard;
     auto& near = scratch_guard.buf->near;
+    auto& shields = scratch_guard.buf->shields;
     auto& covers = scratch_guard.buf->covers;
     auto& candidates = scratch_guard.buf->candidates;
     auto& hits = scratch_guard.buf->hits;
@@ -1984,8 +1987,9 @@ static void deal_blast(lua_State* L, sim::SimState& sim, const Blast& blast) {
     // takes part as any target does: one the blast spares (an ally's, without
     // friendly fire) neither takes it nor shields anyone from it, so it gives
     // no protection for free.
-    for (const sim::Entity* e : sim.shield_entities()) {
-        if (!e || e->destroyed() || e->collision_shape().type == sim::CollisionShapeType::NONE ||
+    sim.shields().near(blast.at.x, blast.at.z, blast.outer, shields);
+    for (const auto& [shield_id, e] : shields) {
+        if (e->destroyed() || e->collision_shape().type == sim::CollisionShapeType::NONE ||
             e->lua_table_ref() < 0 || spared(*e)) {
             continue;
         }

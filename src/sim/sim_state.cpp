@@ -170,7 +170,9 @@ void SimState::on_entity_registered(Entity& entity) {
         note_path_blocker_entity(entity);
     } else if (entity.is_shield()) {
         note_proj_collider_changed(entity);
-        shield_entities_dirty_ = true;
+        if (!shields_dirty_ && !entity.destroyed()) {
+            shields_.add(entity);
+        }
     } else if (entity.is_prop()) {
         ++order_work_epoch_;
         ++prop_world_epoch_;
@@ -196,7 +198,9 @@ void SimState::on_entity_unlinking(Entity& entity) {
         note_path_blocker_entity(entity);
     } else if (entity.is_shield()) {
         note_proj_collider_removed(entity.entity_id());
-        shield_entities_dirty_ = true;
+        if (!shields_dirty_) {
+            shields_.remove(entity);
+        }
     } else if (entity.is_prop()) {
         ++order_work_epoch_;
         ++prop_world_epoch_;
@@ -222,7 +226,9 @@ void SimState::on_entity_destroyed_flag(Entity& entity) {
         note_path_blocker_entity(entity);
     } else if (entity.is_shield()) {
         note_proj_collider_removed(entity.entity_id());
-        shield_entities_dirty_ = true;
+        if (!shields_dirty_) {
+            shields_.remove(entity);
+        }
     } else if (entity.is_prop()) {
         ++order_work_epoch_;
         ++prop_world_epoch_;
@@ -262,6 +268,9 @@ void SimState::on_entity_shape_changed(Entity& entity) {
         if (path_speculator_.active()) path_speculator_.invalidate_blockers();
     } else if (!entity.is_prop()) {
         note_proj_collider_changed(entity);
+        if (entity.is_shield() && !shields_dirty_) {
+            shields_.update(entity);
+        }
     } else {
         ++order_work_epoch_;
         ++prop_world_epoch_;
@@ -281,6 +290,9 @@ void SimState::on_entity_coords_advanced(Entity& entity) {
         note_path_blocker_entity(entity);
     } else if (entity.is_shield()) {
         note_proj_collider_changed(entity);
+        if (!shields_dirty_) {
+            shields_.update(entity);
+        }
     } else if (entity.is_prop()) {
         ++order_work_epoch_;
         ++prop_world_epoch_;
@@ -314,22 +326,17 @@ u64 SimState::alliance_digest() const {
     return h;
 }
 
-const std::vector<Entity*>& SimState::shield_entities() const {
-    if (shield_entities_dirty_) {
-        shield_entities_.clear();
+const ShieldIndex& SimState::shields() const {
+    if (shields_dirty_) {
+        shields_.clear();
         entity_registry_.for_each_non_prop([this](Entity& e) {
             if (e.is_shield() && !e.destroyed()) {
-                shield_entities_.push_back(&e);
+                shields_.add(e);
             }
         });
-        if (shield_entities_.size() > 1) {
-            std::sort(
-                shield_entities_.begin(), shield_entities_.end(),
-                [](const Entity* a, const Entity* b) { return a->entity_id() < b->entity_id(); });
-        }
-        shield_entities_dirty_ = false;
+        shields_dirty_ = false;
     }
-    return shield_entities_;
+    return shields_;
 }
 
 void SimState::occupy_footprint(Unit& unit) {
@@ -2130,7 +2137,7 @@ void SimState::build_intel_grids() {
     ++terrain_epoch_;
     ++unit_step_world_epoch_;
     ++intel_world_epoch_;
-    shield_entities_dirty_ = true;
+    shields_dirty_ = true;
     units_by_army_dirty_ = true;
     raised_platforms_grid_dirty_ = true;
     sync_unit_recon_masks();
