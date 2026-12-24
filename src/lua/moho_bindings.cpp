@@ -3544,30 +3544,83 @@ static int l_ClearCurrentFactoryForQueueDisplay(lua_State* L) {
     return 0;
 }
 
-/// A change to the count at `index` of the queue display's factory's
-/// queue: a request the sim applies in its next beat.
-static int push_build_count_request(lua_State* L, const char* func_name) {
-    auto* fq = get_factory_queue(L);
-    auto* queue = get_callback_queue(L);
-    if (!fq || !queue || !fq->current_factory_id()) return 0;
-    sim::SimCallbackEntry entry;
-    entry.func_name = func_name;
-    entry.args["Index"] = static_cast<f64>(luaL_checknumber(L, 1));
-    entry.args["Count"] = static_cast<f64>(luaL_optnumber(L, 2, 1));
-    entry.unit_ids.push_back(fq->current_factory_id());
-    queue->push(std::move(entry));
-    return 0;
+/// How many fewer of order `command` the UI has asked for and the sim has yet to take off.
+static f64 pending_decrease(const sim::SimState& sim, const sim::SimCallbackQueue& queue,
+                            u32 command) {
+    f64 fewer = 0;
+    const auto add = [&](const sim::SimCallbackEntry& cb) {
+        if (cb.func_name != sim::kDecreaseCommandCountCallback) {
+            return;
+        }
+        const auto number = [&](const char* key) {
+            const auto it = cb.args.find(key);
+            const auto* v = it != cb.args.end() ? std::get_if<f64>(&it->second) : nullptr;
+            return v ? *v : 0.0;
+        };
+        if (number("Command") == static_cast<f64>(command)) {
+            fewer += number("Count");
+        }
+    };
+    for (const auto& cb : queue.waiting()) {
+        add(cb);
+    }
+    if (!sim.ticking_elsewhere()) {
+        for (const auto& scheduled : sim.command_scheduler().pending()) {
+            if (scheduled.callback) {
+                add(*scheduled.callback);
+            }
+        }
+    }
+    return fewer;
 }
 
-/// DecreaseBuildCountInQueue(index, count): the queue display's
-/// right-click (fewer of one of the factory's queued units). Both take two
-/// arguments and a session (faf-re cfunc_DecreaseBuildCountInQueueL), and
+static void push_decrease_command_count(sim::SimCallbackQueue& queue, u32 command, f64 count) {
+    sim::SimCallbackEntry entry;
+    entry.func_name = sim::kDecreaseCommandCountCallback;
+    entry.args["Command"] = static_cast<f64>(command);
+    entry.args["Count"] = count;
+    queue.push(std::move(entry));
+}
+
+/// DecreaseBuildCountInQueue(index, count): the queue display's right-click,
+/// as Moho's cfunc_DecreaseBuildCountInQueueL: `count` fewer of the item's
+/// orders, by id, the last first. Both take two arguments and a session, and
 /// both give the Decrease usage, as Moho's binary does.
 static int l_DecreaseBuildCountInQueue(lua_State* L) {
-    if (lua_gettop(L) != 2)
+    if (lua_gettop(L) != 2) {
         return arg_count_error(L, "DecreaseBuildCountInQueue(queueIndex, count)", 2, lua_gettop(L));
-    if (!session_active(L)) return luaL_error(L, "No active session!");
-    return push_build_count_request(L, sim::kDecreaseBuildCountCallback);
+    }
+    if (!session_active(L)) {
+        return luaL_error(L, "No active session!");
+    }
+    for (const int arg : {1, 2}) {
+        if (lua_type(L, arg) != LUA_TNUMBER) {
+            return arg_type_error(L, arg, "integer");
+        }
+    }
+    const lua_Number index = lua_tonumber(L, 1);
+    const lua_Number count = lua_tonumber(L, 2);
+    const auto* fq = get_factory_queue(L);
+    auto* queue = get_callback_queue(L);
+    const auto* sim = get_sim(L);
+    if (!fq || !queue || !sim || !(index >= 1 && index < 2147483648.0) ||
+        !(count >= 1 && count < 2147483648.0)) {
+        return 0;
+    }
+    const auto item = static_cast<size_t>(index) - 1;
+    if (item >= fq->shown().size()) {
+        return 0;
+    }
+    const auto& orders = fq->shown()[item].orders;
+    f64 left = std::floor(count);
+    for (auto it = orders.rbegin(); it != orders.rend() && left > 0; ++it) {
+        const f64 take = std::min(left, it->count - pending_decrease(*sim, *queue, it->command_id));
+        if (take > 0) {
+            push_decrease_command_count(*queue, it->command_id, take);
+            left -= take;
+        }
+    }
+    return 0;
 }
 
 /// IncreaseBuildCountInQueue(index, count): its left-click (more of one), as
@@ -3630,11 +3683,7 @@ static int l_DeleteCommand(lua_State* L) {
     const auto id = id_arg >= 0 && id_arg < 4294967296.0 ? static_cast<u32>(id_arg) : 0u;
     if (!session_active(L)) return luaL_error(L, "No active session!");
     if (auto* queue = get_callback_queue(L)) {
-        sim::SimCallbackEntry entry;
-        entry.func_name = sim::kDecreaseCommandCountCallback;
-        entry.args["Command"] = static_cast<f64>(id);
-        entry.args["Count"] = 1.0;
-        queue->push(std::move(entry));
+        push_decrease_command_count(*queue, id, 1.0);
     }
     return 0;
 }

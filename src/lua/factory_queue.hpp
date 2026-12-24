@@ -22,6 +22,8 @@ public:
         shown_.clear();
     }
     sim::EntityId current_factory_id() const { return current_factory_id_; }
+    /// The queue as the UI last had it, whose items its scripts name by index
+    const std::vector<sim::BuildQueueEntry>& shown() const { return shown_; }
     /// Gives gamemain.OnQueueChanged the shown unit's queue when it changed,
     /// and nil once the unit is gone, as Moho does (UI_FactoryCommandQueueHandlerBeat)
     void report_change(lua_State* L, sim::SimState& sim);
