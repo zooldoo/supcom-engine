@@ -563,6 +563,9 @@ bool SimState::retarget_command(const SimCallbackEntry& cb,
             o.command->target_pos = to->position();
             o.command->target_point = point;
             forget_target(*o.command);
+            if (o.command->type == CommandType::Guard) {
+                entity_registry_.note_guard_order(*o.unit, to->entity_id());
+            }
         }
         return true;
     }

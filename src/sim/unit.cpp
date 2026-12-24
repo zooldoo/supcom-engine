@@ -662,6 +662,9 @@ void Unit::on_command_added(const UnitCommand& cmd, bool front_changed) {
     const EntityRegistry* reg = registry();
     if (!reg) return;
     reg->note_command_added(*this, cmd.command_id, cmd.type);
+    if (cmd.type == CommandType::Guard) {
+        reg->note_guard_order(*this, cmd.target_id);
+    }
     if (front_changed) {
         static const CategoryName kFavorsWater{"FAVORSWATER"};
         if (has_category(kFavorsWater)) {
@@ -670,6 +673,23 @@ void Unit::on_command_added(const UnitCommand& cmd, bool front_changed) {
                     reg->bump_command_version(c.command_id);
                 }
             }
+        }
+    }
+}
+
+void Unit::retarget_guard(EntityId from, EntityId to) {
+    for (UnitCommand& cmd : command_queue_) {
+        if (!cmd.from_guard) {
+            if (cmd.type == CommandType::Guard && cmd.target_id == from) {
+                cmd.target_id = to;
+                if (const EntityRegistry* reg = registry()) {
+                    reg->note_guard_order(*this, to);
+                }
+            }
+            return;
+        }
+        if (cmd.leash_anchor_id == from) {
+            cmd.leash_anchor_id = to;
         }
     }
 }
