@@ -8,6 +8,10 @@ extern "C" {
 
 namespace osc {
 
+/// Whether a single-player launch's game may cheat; nil for a lobby's, whose
+/// options say.
+inline constexpr const char* kLaunchCheatsKey = "__osc_launch_cheats";
+
 /// What the front end, the lobby and the game hand each other
 /// (SetFrontEndData / GetFrontEndData): the session config, a replay's file
 /// name, the next operation's briefing. Moho gives the front end and each

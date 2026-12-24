@@ -73,6 +73,16 @@ struct GameOptionsConfig {
     }
 };
 
+/// Reserved among a recording's options, where a game's right to cheat isn't
+/// its CheatsEnabled option's (a single-player launch). Never the scripts'.
+inline constexpr const char* kCheatsFlagOption = "__osc_cheats";
+
+/// Whether the game may cheat: the flag set_cheats_allowed kept, else as
+/// Moho's lobby launch reads CheatsEnabled, the string "true" exactly.
+bool cheats_allowed(const GameOptionsConfig& options);
+/// Give the game that right, whatever its CheatsEnabled option says.
+void set_cheats_allowed(GameOptionsConfig& options, bool allowed);
+
 /// Everything that decides how a game starts: the scenario, the seed, which
 /// of its armies play and who plays them, and the options. Every launch path
 /// (command line, lobby, replay) builds one and starts the game from it, so a
