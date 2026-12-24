@@ -66,6 +66,15 @@ public:
     /// `ready_to_run` waits for its confirmations in lockstep mode.
     void add_source(u32 source) { register_source(source); }
 
+    /// Make `sources` the only participants: a restored game's pending commands
+    /// may have registered one that has left it.
+    void set_sources(const std::vector<u32>& sources) {
+        sources_.clear();
+        for (const u32 source : sources) {
+            register_source(source);
+        }
+    }
+
     /// Stop treating `source` as a participant (e.g. a dropped peer), so
     /// `ready_to_run` no longer waits on its confirmations.
     void remove_source(u32 source) {
@@ -137,13 +146,18 @@ public:
     }
 
     /// A network game resumed from its save (each player restores their own
-    /// copy, OE-128): every order pending and every confirmation goes. Each
+    /// copy, OE-128): every player's order pending and every confirmation
+    /// goes; the engine's own commands (a dropped source's end) stay. Each
     /// copy was taken as its player's frames stood when the agreed tick ran,
     /// so what lay past it differs between players; they agree again from
     /// the next frame, the orders given in the last moment before the save
     /// lost.
     void forget_network_state() {
-        by_beat_.clear();
+        for (auto& [beat, commands] : by_beat_) {
+            std::erase_if(commands,
+                          [](const ScheduledCommand& c) { return c.source != kEngineSource; });
+        }
+        std::erase_if(by_beat_, [](const auto& due) { return due.second.empty(); });
         confirmed_frame_.clear();
         sources_.clear();
     }

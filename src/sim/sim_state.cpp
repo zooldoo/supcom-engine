@@ -3194,8 +3194,10 @@ void SimState::terminate_command_source(u32 source) {
     }
     if (!command_sources_known_) {
         defeat_army(army_of_source(source));
+        source_armies_.erase(source);
         return;
     }
+    source_armies_.erase(source);
     spdlog::info("Command source {} terminated tick {}", source, tick_count_);
     for (auto& [army, sources] : army_sources_) {
         if (sources.erase(source) == 0 || !sources.empty()) continue;

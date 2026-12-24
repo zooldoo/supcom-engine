@@ -546,6 +546,7 @@ public:
     /// focus army it starts with. What it may command is the armies' command
     /// sources (below).
     void set_source_army(u32 source, i32 army) { source_armies_[source] = army; }
+    /// The sources in the game: one that ended has left (terminate_command_source).
     const std::map<u32, i32>& source_armies() const { return source_armies_; }
 
     // --- Command sources (Moho's SSTIArmyVariableData::mValidCommandSources) ---

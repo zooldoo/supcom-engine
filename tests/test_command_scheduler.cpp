@@ -245,3 +245,26 @@ TEST_CASE("remove_source stops ready_to_run waiting on a dropped peer", "[cmd]")
     s.remove_source(1);
     REQUIRE(s.ready_to_run(5)); // source 1 no longer a participant
 }
+
+TEST_CASE("A resumed network game forgets the players' commands and keeps the engine's",
+          "[cmd][sched]") {
+    CommandScheduler s;
+    s.set_lockstep(true);
+    for (const osc::u32 source : {0u, 1u, osc::sim::kEngineSource}) {
+        ScheduledCommand c;
+        c.exec_beat = 5;
+        c.source = source;
+        s.submit(c);
+    }
+    ScheduledCommand later;
+    later.exec_beat = 6;
+    s.submit(later);
+    s.confirm_frame(0, 6);
+
+    s.forget_network_state();
+    const auto pending = s.pending();
+    REQUIRE(pending.size() == 1);
+    CHECK(pending[0].source == osc::sim::kEngineSource);
+    CHECK(pending[0].exec_beat == 5);
+    CHECK(s.next_pending_beat() == 5);
+}

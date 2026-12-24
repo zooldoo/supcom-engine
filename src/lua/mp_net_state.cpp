@@ -179,6 +179,25 @@ std::string player_of(const osc::sim::SimState& sim, u32 source) {
     lua_settop(L, top);
     return name;
 }
+
+/// The saved game's sources still in it, and their armies: not one whose end is pending.
+std::map<u32, i32> remaining_sources(const osc::sim::SimState& sim) {
+    std::map<u32, i32> out = sim.source_armies();
+    for (const auto& c : sim.command_scheduler().pending()) {
+        if (c.source != osc::sim::kEngineSource || !c.callback ||
+            c.callback->func_name != osc::sim::kCommandSourceTerminatedCallback) {
+            continue;
+        }
+        const auto ended = c.callback->args.find("Source");
+        if (ended == c.callback->args.end()) {
+            continue;
+        }
+        if (const auto* source = std::get_if<f64>(&ended->second)) {
+            out.erase(static_cast<u32>(*source));
+        }
+    }
+    return out;
+}
 } // namespace
 
 bool mp_attach_session(osc::sim::SimState& sim) {
@@ -193,46 +212,48 @@ bool mp_attach_session(osc::sim::SimState& sim) {
             spdlog::error("{}", s.resume_error);
             return false;
         };
-        if (s.clients.size() != sim.source_armies().size())
-            return refuse("the saved number of players and observers must return");
-        u32 expected_source = 0;
-        for (const auto& [source, army] : sim.source_armies()) {
-            (void)army;
-            if (source != expected_source++) return refuse("unsupported saved source layout");
-        }
-        std::vector<SessionClient> clients(s.clients.size());
-        std::vector<i32> armies(s.clients.size(), -1);
-        std::vector<bool> assigned(s.clients.size(), false);
-        std::vector<u32> mapped(s.clients.size(), 0);
-        size_t humans = 0;
-        for (const auto& [source, army] : sim.source_armies()) {
-            if (army < 0) continue;
-            if (source != humans || source >= clients.size())
-                return refuse("all original players must return in a supported source layout");
+        const std::map<u32, i32> remaining = remaining_sources(sim);
+        if (s.clients.size() != remaining.size())
+            return refuse("the players and observers still in the game, and no others, must "
+                          "return");
+        if (remaining.empty()) return refuse("the saved player mapping is missing");
+        std::vector<SessionClient> clients;
+        for (u32 source = 0; source <= remaining.rbegin()->first; ++source) {
             const std::string name = player_of(sim, source);
             if (name.empty()) return refuse("a saved player has no name");
+            clients.push_back({SessionClient::kGone, name});
+        }
+        std::vector<i32> armies(clients.size(), -1);
+        std::vector<bool> assigned(s.clients.size(), false);
+        std::vector<u32> mapped(s.clients.size(), 0);
+        std::vector<u32> observers;
+        for (const auto& [source, army] : remaining) {
+            if (army < 0) {
+                observers.push_back(source);
+                continue;
+            }
             size_t match = s.clients.size();
             for (size_t now = 0; now < s.clients.size(); ++now) {
-                if (s.clients[now].name != name) continue;
+                if (s.clients[now].name != clients[source].name) continue;
                 if (match != s.clients.size()) return refuse("player names must be unique");
                 match = now;
             }
             if (match == s.clients.size() || assigned[match])
-                return refuse("every original player must return with a unique name");
+                return refuse("every player still in the game must return with a unique name");
             assigned[match] = true;
             mapped[match] = source;
             clients[source] = s.clients[match];
             armies[source] = army;
-            ++humans;
         }
-        if (humans == 0) return refuse("the saved player mapping is missing");
-        size_t observer = humans;
+        if (observers.size() == remaining.size())
+            return refuse("the saved player mapping is missing");
+        auto observer = observers.begin();
         for (size_t now = 0; now < s.clients.size(); ++now) {
             if (assigned[now]) continue;
             if (s.army_of(static_cast<u32>(now)) >= 0)
                 return refuse("additional participants must join as observers");
-            clients[observer] = s.clients[now];
-            mapped[now] = static_cast<u32>(observer++);
+            clients[*observer] = s.clients[now];
+            mapped[now] = *observer++;
         }
         s.local_source = mapped[s.local_source];
         for (u32& source : s.all_sources) source = mapped[source];
@@ -240,15 +261,19 @@ bool mp_attach_session(osc::sim::SimState& sim) {
         s.clients = std::move(clients);
         s.source_armies = std::move(armies);
         s.army_sources.assign(sim.army_count(), -1);
-        for (u32 source = 0; source < humans; ++source)
-            s.army_sources[static_cast<size_t>(s.source_armies[source])] = static_cast<i32>(source);
+        for (const auto& [source, army] : remaining) {
+            if (army >= 0) {
+                s.army_sources[static_cast<size_t>(army)] = static_cast<i32>(source);
+            }
+        }
     }
     if (sim.beat_count() == 0) remember_players(sim, s.clients);
     // Each client's messages are its own source's (a resume may have reordered them)
     if (s.lobby_game) {
         std::map<u32, u32> sources;
-        for (u32 source = 0; source < s.clients.size(); ++source)
+        for (const u32 source : s.all_sources) {
             sources.emplace(s.clients[source].uid, source);
+        }
         s.lobby_game->set_sources(std::move(sources));
     }
     s.session = std::make_unique<osc::sim::LockstepSession>(sim, *s.lobby_transport, s.local_source,
