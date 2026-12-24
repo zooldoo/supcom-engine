@@ -22,6 +22,7 @@
 #include "support/tick_until.hpp"
 
 extern "C" {
+#include <lauxlib.h>
 #include <lua.h>
 }
 
@@ -641,6 +642,88 @@ TEST_CASE("Survivors agree on a dropped peer's last frame", "[lockstep][drop]") 
     for (const auto& cmd : b.recorded_replay().commands)
         relayed |= cmd.source == 2 && cmd.command.type == CommandType::Move;
     CHECK(relayed);
+}
+
+namespace {
+
+/// Gives each of `sim`'s armies to the source numbered as it, and a brain that notes in the
+/// global `abandoned` that its player left.
+void give_armies(osc::lua::LuaState& lua, SimState& sim, osc::u32 count) {
+    REQUIRE(lua.do_string("abandoned = ''").ok());
+    lua_State* L = lua.raw();
+    for (osc::u32 source = 0; source < count; ++source) {
+        const std::string name = "ARMY_" + std::to_string(source + 1);
+        sim.add_army(name, name);
+    }
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    for (osc::u32 source = 0; source < count; ++source) {
+        const auto army = static_cast<osc::i32>(source);
+        sim.set_source_army(source, army);
+        sim.set_command_source(army, source, true);
+        REQUIRE(lua.do_string("brain = { AbandonedByPlayer = function(self)"
+                              " abandoned = abandoned .. self.name end, name = '" +
+                              std::to_string(source) + "' }")
+                    .ok());
+        lua_getglobal(L, "brain");
+        sim.get_army(army)->set_lua_table_ref(luaL_ref(L, LUA_REGISTRYINDEX));
+    }
+}
+
+std::string abandoned(const osc::lua::LuaState& lua) {
+    lua_getglobal(lua.raw(), "abandoned");
+    const std::string armies = lua_tostring(lua.raw(), -1);
+    lua_pop(lua.raw(), 1);
+    return armies;
+}
+
+} // namespace
+
+TEST_CASE("Two players dropped in one beat end in the same order on every survivor",
+          "[lockstep][drop]") {
+    osc::lua::LuaState lh, lc, lx, ly;
+    SimState h(lh.raw(), nullptr), c(lc.raw(), nullptr), x(lx.raw(), nullptr), y(ly.raw(), nullptr);
+    give_armies(lh, h, 4);
+    give_armies(lc, c, 4);
+    give_armies(lx, x, 4);
+    give_armies(ly, y, 4);
+    LoopbackHub hub;
+    LoopbackTransport th(hub, hub.add_endpoint()), tc(hub, hub.add_endpoint()),
+        tx(hub, hub.add_endpoint()), ty(hub, hub.add_endpoint());
+    LockstepSession sh(h, th, 0, {0, 1, 2, 3});
+    LockstepSession sc(c, tc, 1, {0, 1, 2, 3});
+    LockstepSession sx(x, tx, 2, {0, 1, 2, 3});
+    LockstepSession sy(y, ty, 3, {0, 1, 2, 3});
+    for (int round = 0; round < 5; ++round) {
+        for (LockstepSession* s : {&sh, &sc, &sx, &sy}) {
+            s->send_frame();
+        }
+        for (LockstepSession* s : {&sh, &sc, &sx, &sy}) {
+            s->receive_and_advance();
+        }
+    }
+
+    // X and Y are gone. The host's reports are in when C ejects them, so C ends each at once, Y
+    // first; the host has C's two reports in one call
+    REQUIRE(sh.eject(3));
+    REQUIRE(sh.eject(2));
+    sc.receive_and_advance();
+    REQUIRE(sc.eject(3));
+    REQUIRE(sc.has_dropped(3));
+    REQUIRE(sc.eject(2));
+    sh.receive_and_advance();
+    REQUIRE(sh.take_dropped() == std::vector<osc::u32>{2, 3});
+    REQUIRE(sc.take_dropped() == std::vector<osc::u32>{3, 2});
+    for (int round = 0; round < 5; ++round) {
+        sh.send_frame();
+        sc.send_frame();
+        sh.receive_and_advance();
+        sc.receive_and_advance();
+    }
+    CHECK(abandoned(lh) == "23");
+    CHECK(abandoned(lc) == "23");
+    CHECK(h.tick_count() == c.tick_count());
+    CHECK(h.compute_sync_checksum() == c.compute_sync_checksum());
 }
 
 TEST_CASE("A dropped player's own army is defeated, not the one numbered as its source",

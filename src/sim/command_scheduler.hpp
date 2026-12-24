@@ -53,6 +53,15 @@ public:
         by_beat_[cmd.exec_beat].push_back(std::move(cmd));
     }
 
+    /// Submit a command the engine issues on every peer. Peers may issue two for
+    /// one beat in different orders, so they run by `order`, which all share.
+    void submit_engine(ScheduledCommand cmd, u64 order) {
+        cmd.source = kEngineSource;
+        cmd.sequence = order;
+        ++next_sequence_;
+        by_beat_[cmd.exec_beat].push_back(std::move(cmd));
+    }
+
     /// Register a participating source without submitting a command, so that
     /// `ready_to_run` waits for its confirmations in lockstep mode.
     void add_source(u32 source) { register_source(source); }

@@ -401,11 +401,10 @@ void LockstepSession::finalize_drop(u32 source, const DropVote& vote) {
     // abandoned (SimState::terminate_command_source).
     ScheduledCommand terminated;
     terminated.exec_beat = last + 1;
-    terminated.source = kEngineSource;
     terminated.callback = SimCallbackEntry{};
     terminated.callback->func_name = kCommandSourceTerminatedCallback;
     terminated.callback->args["Source"] = static_cast<f64>(source);
-    sim_.command_scheduler().submit(std::move(terminated));
+    sim_.command_scheduler().submit_engine(std::move(terminated), source);
     spdlog::warn("[lockstep] peer source {} (army {}) dropped after its frame {}; its source "
                  "ends in beat {}",
                  source, sim_.army_of_source(source), last, last + 1);
