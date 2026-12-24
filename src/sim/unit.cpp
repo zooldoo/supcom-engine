@@ -6692,6 +6692,15 @@ void Unit::update_pose() const {
     pose_state_.store(kPoseClean, std::memory_order_release);
 }
 
+namespace {
+
+BonePose bind_pose(const BoneData& bd, size_t bone) {
+    const BoneInfo& info = bd.bones[bone];
+    return {vec3_scaled(info.world_position, bd.model_scale), info.world_rotation};
+}
+
+} // namespace
+
 void Unit::update_pose_locked() const {
     const BoneData* bd = bone_data();
     if (!bd || manipulators_.empty()) {
@@ -6768,6 +6777,13 @@ void Unit::update_pose_locked() const {
                        ? locals.local[i]
                        : pose_compose(pose_[static_cast<size_t>(parent)], locals.local[i]);
     }
+    // bone_pose answers for these without completing the pose: the same floats either way. (Not in
+    // the loop above: the bones that do move are composed from them.)
+    for (size_t i = 0; i < count; ++i) {
+        if (!bone_affected_by_deferred_pose(static_cast<i32>(i))) {
+            pose_[i] = bind_pose(*bd, i);
+        }
+    }
     note_pose_changed();
 }
 
@@ -6825,13 +6841,11 @@ BonePose Unit::bone_pose(i32 bone) const {
         if (bone_affected_by_deferred_pose(bone)) {
             ensure_pose();
         } else {
-            const BoneInfo& info = bd->bones[static_cast<size_t>(bone)];
-            return {vec3_scaled(info.world_position, bd->model_scale), info.world_rotation};
+            return bind_pose(*bd, static_cast<size_t>(bone));
         }
     }
     if (static_cast<size_t>(bone) < pose_.size()) return pose_[static_cast<size_t>(bone)];
-    const BoneInfo& info = bd->bones[static_cast<size_t>(bone)];
-    return {vec3_scaled(info.world_position, bd->model_scale), info.world_rotation};
+    return bind_pose(*bd, static_cast<size_t>(bone));
 }
 
 Vector3 Unit::bone_world_position(i32 bone) const {

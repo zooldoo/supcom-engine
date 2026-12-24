@@ -105,6 +105,10 @@ SCAData root_slide() {
     return sca;
 }
 
+std::array<u32, 3> bits(const Vector3& v) {
+    return {std::bit_cast<u32>(v.x), std::bit_cast<u32>(v.y), std::bit_cast<u32>(v.z)};
+}
+
 std::array<u32, 4> bits(const Quaternion& q) {
     return {std::bit_cast<u32>(q.x), std::bit_cast<u32>(q.y), std::bit_cast<u32>(q.z),
             std::bit_cast<u32>(q.w)};
@@ -1910,4 +1914,69 @@ TEST_CASE("Threads that ask for a pose at once all read it whole", "[pose][paral
         reader.join();
     }
     CHECK(torn.load() == 0);
+}
+
+TEST_CASE("A bone no manipulator moves reads the same before and after the pose is complete",
+          "[pose]") {
+    constexpr i32 kArm = 1;
+    constexpr i32 kAttach = 2;
+    constexpr i32 kTurret = 3;
+    BoneData bd;
+    bd.model_scale = 0.07f;
+    bd.bones.resize(4);
+    bd.bones[0].parent_index = -1;
+    bd.bones[0].local_position = {0.3f, 1.7f, -0.9f};
+    bd.bones[kArm].parent_index = 0;
+    bd.bones[kArm].local_position = {1.1f, 2.3f, 0.7f};
+    bd.bones[kArm].local_rotation = quat_axis_angle('y', 0.6f);
+    bd.bones[kAttach].parent_index = kArm;
+    bd.bones[kAttach].local_position = {3.7f, 0.1f, 5.3f};
+    bd.bones[kTurret].parent_index = 0;
+    bd.bones[kTurret].local_position = {0.0f, 4.1f, 0.0f};
+    // As the model parser lays them, and as a pose is built
+    std::vector<BonePose> composed;
+    for (BoneInfo& bone : bd.bones) {
+        const BonePose local{bone.local_position, bone.local_rotation};
+        const BonePose scaled{vec3_scaled(bone.local_position, bd.model_scale),
+                              bone.local_rotation};
+        BonePose world = local;
+        if (bone.parent_index < 0) {
+            composed.push_back(scaled);
+        } else {
+            const auto parent = static_cast<size_t>(bone.parent_index);
+            const BoneInfo& above = bd.bones[parent];
+            world = pose_compose({above.world_position, above.world_rotation}, local);
+            composed.push_back(pose_compose(composed[parent], scaled));
+        }
+        bone.world_position = world.position;
+        bone.world_rotation = world.rotation;
+    }
+    const Vector3 bind = vec3_scaled(bd.bones[kAttach].world_position, bd.model_scale);
+    REQUIRE(bits(bind) != bits(composed[kAttach].position));
+
+    Unit unit;
+    unit.set_bone_data(&bd);
+    auto& rotator = static_cast<RotateManipulator&>(
+        *unit.add_manipulator(std::make_unique<RotateManipulator>()));
+    rotator.set_bone_index(kTurret);
+    rotator.set_axis({0, 1, 0});
+    rotator.set_speed(90.0f);
+    rotator.set_target_speed(90.0f);
+    unit.tick_manipulators(0.1f, nullptr);
+
+    REQUIRE(unit.pose_awaited());
+    const BonePose before = unit.bone_pose(kAttach);
+    REQUIRE(unit.pose_awaited());
+    unit.ensure_pose();
+    REQUIRE_FALSE(unit.pose_awaited());
+    REQUIRE(unit.has_animated_pose());
+    const BonePose after = unit.bone_pose(kAttach);
+    CHECK(bits(after.position) == bits(before.position));
+    CHECK(bits(after.rotation) == bits(before.rotation));
+
+    const BonePose turret = unit.bone_pose(kTurret);
+    CHECK(bits(turret.position) == bits(composed[kTurret].position));
+    CHECK(bits(turret.rotation) != bits(composed[kTurret].rotation));
+    unit.remove_manipulator(&rotator);
+    CHECK(bits(unit.bone_pose(kTurret).rotation) == bits(turret.rotation));
 }
