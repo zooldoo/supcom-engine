@@ -291,6 +291,10 @@ target_include_directories(osc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(osc_tests PRIVATE OSC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 include(Catch)
+# The build machine can't run a cross build's tests: ctest lists them, not the build.
+if(CMAKE_CROSSCOMPILING AND NOT DEFINED CMAKE_CATCH_DISCOVER_TESTS_DISCOVERY_MODE)
+    set(CMAKE_CATCH_DISCOVER_TESTS_DISCOVERY_MODE PRE_TEST)
+endif()
 # A test that SKIPs exits 4 when run alone, as ctest runs each: report it
 # skipped, not failed (not every Catch2 release sets this itself).
 catch_discover_tests(osc_tests PROPERTIES SKIP_RETURN_CODE 4)
