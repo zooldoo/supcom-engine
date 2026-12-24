@@ -621,12 +621,30 @@ const sim::EntityRecord* user_unit_record(lua_State* L, int idx) {
 
 int ui_GetBlueprint(lua_State* L) {
     if (lua_gettop(L) != 1) {
-        return arg_count_error(L, "blueprint = GetBlueprint(entity)", 1, lua_gettop(L));
+        return arg_count_error(L, "blueprint = GetBlueprint()", 1, lua_gettop(L));
     }
-    if (!lua_istable(L, 1)) {
-        return luaL_error(L, "Expected a game object. (Did you call with '.' instead of ':'?)");
+    if (record(L)) {
+        return uu_GetBlueprint(L);
     }
-    return uu_GetBlueprint(L);
+    // SCR_FromLua_UserUnit's errors
+    if (lua_istable(L, 1)) {
+        lua_pushstring(L, "_c_entity_id");
+        lua_rawget(L, 1);
+        const bool unit = !lua_isnil(L, -1);
+        lua_pushstring(L, "_c_object");
+        lua_rawget(L, 1);
+        const bool object = lua_isuserdata(L, -1) != 0;
+        const bool live = lua_touserdata(L, -1) != nullptr;
+        lua_pop(L, 2);
+        if (unit || (object && !live)) {
+            return luaL_error(L, "Game object has been destroyed");
+        }
+        if (object) {
+            return luaL_error(L, "Incorrect type of game object.  (Did you call with '.' instead "
+                                 "of ':'?)");
+        }
+    }
+    return luaL_error(L, "Expected a game object. (Did you call with '.' instead of ':'?)");
 }
 
 int ui_is_destroyed(lua_State* L) {
