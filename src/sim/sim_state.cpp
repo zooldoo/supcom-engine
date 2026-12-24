@@ -3587,7 +3587,11 @@ void SimState::end_beat(bool ticked) {
     // their Lua handles cut first.
     {
         PROFILE_ZONE("Sim::entity_gc");
-        entity_registry_.collect_garbage([this](Entity& e) {
+        std::vector<EntityId> freed_units;
+        entity_registry_.collect_garbage([this, &freed_units](Entity& e) {
+            if (e.is_unit()) {
+                freed_units.push_back(e.entity_id());
+            }
             if (e.is_prop()) {
                 auto& prop = static_cast<Prop&>(e);
                 if (prop.bounded_handle != -1) {
@@ -3598,6 +3602,8 @@ void SimState::end_beat(bool ticked) {
             release_script_handle(e);
         });
         for (auto& army : armies_) {
+            // Any army's: a script may assign another army's unit (Moho's ~Unit).
+            army->remove_units_from_platoons(freed_units);
             army->collect_garbage_platoons([this](Platoon& p) {
                 const int ref = p.lua_table_ref();
                 if (L_ && ref >= 0) {
