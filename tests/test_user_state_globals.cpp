@@ -157,6 +157,24 @@ TEST_CASE("GetBlueprint gives a UI unit's blueprint", "[ui]") {
     CHECK(run(g.ui, "GetBlueprint(5)").find("Expected a game object") != std::string::npos);
 }
 
+TEST_CASE("AddBlinkyBox takes only the focus army's own units", "[ui]") {
+    UiGame g;
+    auto other = std::make_unique<osc::sim::Unit>();
+    other->set_army(1);
+    const auto enemy = g.sim.entity_registry().register_entity(std::move(other));
+    lua_State* L = g.ui.raw();
+    osc::lua::push_units_for_ui(L, {enemy});
+    lua_setglobal(L, "others");
+    REQUIRE(run(g.ui, "function blink(u) AddBlinkyBox(tonumber(u:GetEntityId()), 1, 1, 1) end")
+                .empty());
+
+    CHECK(run(g.ui, "blink(units[1])").empty());
+    CHECK(run(g.ui, "blink(others[1])").find("Invalid entity id") != std::string::npos);
+    // An observer has no army of their own.
+    osc::lua::set_focus_army(nullptr, L, -1);
+    CHECK(run(g.ui, "blink(others[1])").empty());
+}
+
 TEST_CASE("GetResourceSharing asks of the focus army", "[ui][economy]") {
     UiGame g;
     // An army shares its overflow until its brain says otherwise.
