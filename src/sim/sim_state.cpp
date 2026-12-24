@@ -3427,6 +3427,8 @@ void SimState::tick() {
             lua_sharefrozen(L_);
             lua_setlazysweep(L_, 1);
             lua_setmanualgc(L_, 1);
+            // What the threshold had not yet collected of loading's garbage goes on this beat
+            lua_setgcthreshold(L_, 0);
         }
         {
             PROFILE_ZONE("Sim::lua_sweep");
