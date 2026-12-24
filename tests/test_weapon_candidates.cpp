@@ -866,3 +866,44 @@ TEST_CASE(
     }
     CHECK(acted == (c.acts ? kUnits : 0));
 }
+
+TEST_CASE("A target scan lists the units it keeps in id order, with a grid or without",
+          "[weapon][targets]") {
+    const bool grid = GENERATE(false, true);
+    CAPTURE(grid);
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    if (grid) {
+        sim.entity_registry().init_spatial_grid(128, 128);
+    }
+    std::vector<Unit*> made;
+    made.reserve(90);
+    for (int i = 0; i < 90; ++i) {
+        made.push_back(unit(sim, i % 3, 20.0f + static_cast<osc::f32>(i * 37 % 90),
+                            20.0f + static_cast<osc::f32>(i * 53 % 90)));
+    }
+    // Armies changed, so that ids, making order and cells all differ.
+    for (size_t i = 0; i < made.size(); i += 4) {
+        made[i]->set_army((made[i]->army() + 1) % 3);
+    }
+    sim.entity_registry().advance_coords();
+    std::vector<osc::sim::EntityId> expected;
+    for (const Unit* u : made) {
+        const osc::f32 dx = u->position().x - 64.0f;
+        const osc::f32 dz = u->position().z - 64.0f;
+        if ((u->army() == 0 || u->army() == 2) && dx * dx + dz * dz <= 40.0f * 40.0f) {
+            expected.push_back(u->entity_id());
+        }
+    }
+    std::sort(expected.begin(), expected.end());
+    REQUIRE(expected.size() > 10);
+    std::vector<osc::sim::Entity*> out;
+    sim.entity_registry().units_in_radius_for_armies_into(
+        64.0f, 64.0f, 40.0f, 0b101u, false, out, [](const osc::sim::Entity&) { return true; });
+    std::vector<osc::sim::EntityId> got;
+    got.reserve(out.size());
+    for (const osc::sim::Entity* e : out) {
+        got.push_back(e->entity_id());
+    }
+    CHECK(got == expected);
+}

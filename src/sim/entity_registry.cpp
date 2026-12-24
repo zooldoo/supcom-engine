@@ -1270,6 +1270,8 @@ void EntityRegistry::units_in_radius_for_armies_impl(f32 x, f32 z, f32 radius, u
                                                      void* ctx) const {
     out.clear();
     const f32 r2 = radius * radius;
+    static thread_local std::vector<std::pair<EntityId, Entity*>> found;
+    found.clear();
     if (!grid_initialized_) {
         for_each_unit([&](Entity& e) {
             if (e.destroyed()) return;
@@ -1281,7 +1283,7 @@ void EntityRegistry::units_in_radius_for_armies_impl(f32 x, f32 z, f32 radius, u
             const f32 dx = e.position().x - x;
             const f32 dz = e.position().z - z;
             if (dx * dx + dz * dz <= r2 && (!keep || keep(e, ctx))) {
-                out.push_back(&e);
+                found.emplace_back(e.entity_id(), &e);
             }
         });
     } else {
@@ -1310,7 +1312,7 @@ void EntityRegistry::units_in_radius_for_armies_impl(f32 x, f32 z, f32 radius, u
                         if (dx * dx + dz * dz <= r2) {
                             Unit& u = *entry.unit;
                             if (!u.destroyed() && (!keep || keep(u, ctx))) {
-                                out.push_back(&u);
+                                found.emplace_back(entry.id, &u);
                             }
                         }
                     }
@@ -1326,9 +1328,11 @@ void EntityRegistry::units_in_radius_for_armies_impl(f32 x, f32 z, f32 radius, u
             scan_slot(static_cast<u32>(kTargetOverflowSlot));
         }
     }
-    if (out.size() > 1) {
-        std::sort(out.begin(), out.end(),
-                  [](const Entity* a, const Entity* b) { return a->entity_id() < b->entity_id(); });
+    std::sort(found.begin(), found.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    out.reserve(found.size());
+    for (const auto& [id, e] : found) {
+        out.push_back(e);
     }
 }
 
