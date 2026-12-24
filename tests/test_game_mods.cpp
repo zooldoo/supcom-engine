@@ -146,9 +146,9 @@ TEST_CASE("The blueprints load through /lua/RuleInit.lua, hooked by the game's m
     CHECK(store.find("uel0001") != nullptr);
     CHECK(store.registered_count() == 1);
     CHECK(lua_true(state, "__blueprints.uel0001.BlueprintId == 'UEL0001'"));
-    // (a rebind for the next game's state keeps the entry, without its table)
+    // (a rebind for the next game's state leaves the store empty)
     store.rebind(state.raw());
-    CHECK(store.total_count() == 1);
+    CHECK(store.total_count() == 0);
     CHECK(store.registered_count() == 0);
 
     // A hook that doesn't compile stops the whole script, as in Moho: no
