@@ -741,8 +741,11 @@ static int unit_GetNavigator(lua_State* L) {
 }
 
 static int unit_IsMoving(lua_State* L) {
-    auto* unit = check_unit(L);
-    lua_pushboolean(L, unit && unit->is_moving() ? 1 : 0);
+    if (lua_gettop(L) != 1) {
+        return arg_count_error(L, "bool IsMoving() - Is this unit moving?", 1, lua_gettop(L));
+    }
+    const auto* unit = check_unit(L);
+    lua_pushboolean(L, unit && unit->moved_last_tick() ? 1 : 0);
     return 1;
 }
 
