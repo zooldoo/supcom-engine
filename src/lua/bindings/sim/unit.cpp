@@ -381,15 +381,31 @@ static int unit_GetFireState(lua_State* L) {
 }
 
 static int unit_GetNumBuildOrders(lua_State* L) {
-    auto* u = check_unit(L);
+    const auto* u = check_unit(L);
     int count = 0;
-    if (u) {
-        // Active build command stays in queue while building, so just
-        // count Build commands in the queue (no separate is_building check);
-        // a factory build counts the units it still makes.
+    static const sim::CategoryName kRebuilder{"REBUILDER"};
+    // The units Moho's Unit constructor gives a builder (AiBuilder)
+    if (u && (sim::blueprint_builds(L, u->blueprint_id()) || u->has_category(kRebuilder))) {
+        const auto* sim = get_sim(L);
+        const auto* blueprints =
+            sim ? sim::get_blueprint_category_index(L, sim->blueprint_store()) : nullptr;
+        std::optional<CategoryMatcher> category;
+        if (is_category_arg(L, 2)) {
+            category.emplace(L, 2);
+        }
         for (const auto& cmd : u->command_queue()) {
-            if (cmd.type == sim::CommandType::BuildMobile) count++;
-            else if (cmd.type == sim::CommandType::BuildFactory) count += std::max(cmd.count, 1);
+            // A guard's build is its task's in Moho, not a command.
+            if (cmd.from_guard || (cmd.type != sim::CommandType::BuildMobile &&
+                                   cmd.type != sim::CommandType::BuildFactory)) {
+                continue;
+            }
+            if (category) {
+                const auto* built = blueprints ? blueprints->find(cmd.blueprint_id) : nullptr;
+                if (!built || !category->matches(built->bits, built->is_unit)) {
+                    continue;
+                }
+            }
+            count += cmd.count;
         }
     }
     lua_pushnumber(L, count);

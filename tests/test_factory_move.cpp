@@ -589,3 +589,70 @@ TEST_CASE("SetImmobile and the Immobile unit state are one", "[factory_move][uni
     tick_until([&] { w.sim.tick(); }, "let go, it drives", 40,
                [&] { return u.position().x > 41.0f; });
 }
+
+TEST_CASE("GetNumBuildOrders sums the counts of a builder's build orders in the category",
+          "[factory_move][unit-state]") {
+    World w;
+    lua_State* L = w.state.raw();
+    REQUIRE(w.state
+                .do_string("return {BlueprintId = 'plant', Categories = {'FACTORY', 'STRUCTURE'},"
+                           " Defense = {MaxHealth = 100}, Footprint = {SizeX = 5, SizeZ = 5},"
+                           " Economy = {BuildRate = 1, BuildableCategory = {'MOBILE'}},"
+                           " Physics = {MotionType = 'RULEUMT_None'}}")
+                .ok());
+    w.store.register_blueprint(L, osc::blueprints::BlueprintType::Unit, lua_gettop(L));
+    w.store.expose_to_lua(L);
+    lua_pushstring(L, "__osc_unit_script_classes");
+    lua_rawget(L, LUA_REGISTRYINDEX);
+    lua_pushstring(L, "plant");
+    lua_getglobal(L, "Plain");
+    lua_rawset(L, -3);
+    lua_settop(L, 0);
+    REQUIRE(w.state
+                .do_string("all, air, land, structure = {__name = 'ALLUNITS'}, {__name = 'AIR'},"
+                           " {__name = 'LAND'}, {__name = 'STRUCTURE'}")
+                .ok());
+    const auto build = [](osc::sim::CommandType type, const char* bp, int count = 1) {
+        UnitCommand c;
+        c.type = type;
+        c.blueprint_id = bp;
+        c.target_pos = {60.0f, 10.0f, 60.0f};
+        c.count = c.max_count = count;
+        return c;
+    };
+    using osc::sim::CommandType;
+
+    SECTION("a factory's, by what they build") {
+        Unit& f = *w.make("plant", 35.5f, 71.5f, "f");
+        CHECK(w.holds("f:GetNumBuildOrders(all) == 0"));
+        f.push_command(build(CommandType::BuildFactory, "walker", 3), true);
+        f.push_command(build(CommandType::BuildFactory, "fighter", 2), false);
+        f.push_command(build(CommandType::BuildFactory, "walker"), false);
+        CHECK(w.holds("f:GetNumBuildOrders(land) == 4"));
+        CHECK(w.holds("f:GetNumBuildOrders(air) == 2"));
+        CHECK(w.holds("f:GetNumBuildOrders(structure) == 0"));
+        CHECK(w.holds("f:GetNumBuildOrders(all) == 6"));
+    }
+    SECTION("an engineer's, but not a build its guard has taken up") {
+        Unit& b = *w.make("builder", 36.5f, 62.5f, "b");
+        b.push_command(build(CommandType::BuildMobile, "pgen"), true);
+        b.push_command(move_to(50.5f, 62.5f, false), false);
+        CHECK(w.holds("b:GetNumBuildOrders(structure) == 1"));
+        CHECK(w.holds("b:GetNumBuildOrders(land) == 0"));
+        CHECK(w.holds("b:GetNumBuildOrders(all) == 1"));
+        UnitCommand taken = build(CommandType::BuildMobile, "pgen");
+        taken.from_guard = true;
+        UnitCommand guard;
+        guard.type = CommandType::Guard;
+        b.push_command(taken, true);
+        b.push_command(guard, false);
+        CHECK(w.holds("b:GetNumBuildOrders(all) == 0"));
+    }
+    SECTION("none for a unit without a builder, unless it is a REBUILDER") {
+        Unit& u = *w.make("walker", 36.5f, 62.5f, "u");
+        u.push_command(build(CommandType::BuildMobile, "pgen"), true);
+        CHECK(w.holds("u:GetNumBuildOrders(all) == 0"));
+        u.add_category("REBUILDER");
+        CHECK(w.holds("u:GetNumBuildOrders(all) == 1"));
+    }
+}
