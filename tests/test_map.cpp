@@ -10,6 +10,7 @@
 #include "map/heightmap.hpp"
 #include "map/scmap_parser.hpp"
 #include "map/terrain.hpp"
+#include "sim/entity_registry.hpp"
 #include "sim/sim_state.hpp"
 #include "support/memory_mount.hpp"
 #include "vfs/virtual_file_system.hpp"
@@ -823,6 +824,7 @@ struct MapContents {
     u32 entries = 0; ///< in each group
     u32 props = 1;
     i32 version = 56;
+    f32 prop_scale = 0;
 };
 
 std::vector<u8> map_with(const MapContents& c) {
@@ -895,7 +897,8 @@ std::vector<u8> map_with(const MapContents& c) {
     words(1, c.props);
     for (u32 i = 0; i < c.props; ++i) {
         bytes(1);
-        words(15);
+        words(12);
+        words(3, std::bit_cast<u32>(c.prop_scale));
     }
     return buf;
 }
@@ -1118,4 +1121,25 @@ TEST_CASE("A loaded map's ground is kept and flattened at 1/128 of a unit", "[ma
     CHECK(ground.get_height_at_grid(2, 2) == words / 128.0f);
     REQUIRE(m.state.do_string("FlattenMapRect(0, 0, 1, 1, 385.5 / 128)").ok());
     CHECK(ground.get_height_at_grid(1, 1) == 385.0f / 128.0f);
+}
+
+TEST_CASE("A map's prop keeps no scale from the map file", "[map]") {
+    const f32 scale = GENERATE(1.0f, 2.0f);
+    CAPTURE(scale);
+    const std::vector<u8> bytes = map_with({.prop_scale = scale});
+    const auto parsed = parse_scmap(bytes);
+    REQUIRE(parsed.ok());
+    REQUIRE(parsed.value().props.size() == 1);
+    REQUIRE(parsed.value().props[0].sx == scale);
+
+    LoadedMap m(bytes);
+    int props = 0;
+    m.sim.entity_registry().for_each([&](const sim::Entity& e) {
+        ++props;
+        CHECK(e.is_prop());
+        CHECK(e.scale_x() == 1.0f);
+        CHECK(e.scale_y() == 1.0f);
+        CHECK(e.scale_z() == 1.0f);
+    });
+    CHECK(props == 1);
 }
