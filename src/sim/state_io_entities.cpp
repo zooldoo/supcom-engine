@@ -190,9 +190,10 @@ void StateIO::save(StateWriter& w, const Entity& e) {
     enum8(w, e.viz_neutrals_);
     save_shape(w, e.collision_shape_);
     save_shape(w, e.default_collision_shape_);
-    // cell_link_: its order alone (seq); its cells follow from its committed transform, and mark
-    // is a gather's own
+    // cell_link_: its order (seq) and what it was filed by; its cells follow from its committed
+    // transform, and mark is a gather's own
     w.u64v(e.cell_link_.seq);
+    w.b(e.cell_link_.by_shape);
     w.str(e.mesh_override_
               .str()); // (mesh_changes_ isn't: the renderer's, whose meshes a load remakes)
 
@@ -309,6 +310,7 @@ void StateIO::load(StateReader& r, Entity& e) {
     e.default_collision_shape_ = load_shape(r);
     e.cell_link_ = CellLink{};
     e.cell_link_.seq = r.u64v(); // linked in this order once all are loaded
+    e.cell_link_.by_shape = r.b();
     e.mesh_override_ = InternedString(r.str());
 
     e.unselectable_ = r.b();
