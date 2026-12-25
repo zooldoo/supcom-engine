@@ -561,18 +561,21 @@ void notify_kill(lua_State* L, sim::EntityRegistry& registry, sim::EntityId id) 
 // weapon, animation, wreckage) and calls Destroy() when it ends. A unit is
 // dead from here on (IsDead; no orders, weapons or economy; one in flight
 // falls) and its death is counted after OnKilled. Without an OnKilled the
-// entity is destroyed. SetCanBeKilled(false) blocks it.
+// entity is destroyed. SetCanBeKilled(false) blocks it. A unit whose
+// destruction is queued dies as any other: Moho asks only whether it is dead.
 int entity_Kill(lua_State* L) {
     auto* e = check_entity(L);
-    if (!e || e->destroyed() || e->script_owns_death()) return 0;
+    if (!e) return 0;
     if (e->is_unit()) {
         auto* u = static_cast<sim::Unit*>(e);
-        if (!u->can_be_killed() || u->is_dying()) return 0;
+        if (!u->can_be_killed() || u->dead()) return 0;
         lua_pushstring(L, "CanBeKilled"); // SetCanBeKilled sets this Lua field
         lua_rawget(L, 1);
         const bool blocked = lua_isboolean(L, -1) && !lua_toboolean(L, -1);
         lua_pop(L, 1);
         if (blocked) return 0;
+    } else if (e->destroyed() || e->script_owns_death()) {
+        return 0;
     }
     lua_settop(L, 4); // self, instigator, damageType, excessDamageRatio
     // Moho's cfunc_EntityKillL: a bare Kill() is (nil, '', 0)
