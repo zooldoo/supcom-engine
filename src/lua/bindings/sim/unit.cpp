@@ -1480,25 +1480,10 @@ static int unit_ShieldIsOn(lua_State* L) {
     return 1;
 }
 
-// unit:CanPathTo(destPos) -> reachable, bestPos
-// Whether the unit can get to destPos at all, and where it would end up:
-// destPos when reachable, else the reachable point closest to it (retail AI
-// retargets to bestPos). A connectivity query, not a path search, so a
-// movement-heavy tick can't make it answer "unreachable" -- the AI would
-// then wait for transports that never come.
-static int push_path_reachability(lua_State* L) {
-    auto* unit = check_unit(L);
+/// With the grid pathing, whether the unit can get to `dest` at all, and where it would end
+/// up: `dest` when reachable, else the reachable point closest to it. A connectivity query.
+static int push_grid_reachability(lua_State* L, const sim::Unit* unit, const sim::Vector3& dest) {
     auto* sim = get_sim(L);
-    sim::Vector3 dest{0, 0, 0};
-    if (lua_istable(L, 2)) {
-        lua_rawgeti(L, 2, 1);
-        dest.x = static_cast<f32>(lua_tonumber(L, -1));
-        lua_rawgeti(L, 2, 2);
-        dest.y = static_cast<f32>(lua_tonumber(L, -1));
-        lua_rawgeti(L, 2, 3);
-        dest.z = static_cast<f32>(lua_tonumber(L, -1));
-        lua_pop(L, 3);
-    }
     if (!unit || !sim || !sim->pathfinder()) {
         lua_pushboolean(L, 1); // no pathfinding grid: nothing blocks
         push_vector3(L, dest);
@@ -1519,12 +1504,98 @@ static int push_path_reachability(lua_State* L) {
     return 2;
 }
 
-static int unit_CanPathTo(lua_State* L) { return push_path_reachability(L); }
+/// SCR_FromLuaCopy<Vector3f>: a table's first three numbers, an error without them.
+static sim::Vector3 path_place_arg(lua_State* L, int idx) {
+    if (!lua_istable(L, idx)) {
+        arg_type_error(L, idx, "table");
+    }
+    const auto number = [L, idx](int i) {
+        lua_rawgeti(L, idx, i);
+        if (lua_type(L, -1) != LUA_TNUMBER) {
+            arg_type_error(L, -1, "number");
+        }
+        const auto v = static_cast<f32>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        return v;
+    };
+    const f32 x = number(1);
+    const f32 y = number(2);
+    const f32 z = number(3);
+    return {x, y, z};
+}
 
-// unit:CanPathToCell(destPos) -> reachable, bestPos
-// Retail's cell-granular variant; the reachability answer is already
-// cell-granular, so it is the same query.
-static int unit_CanPathToCell(lua_State* L) { return push_path_reachability(L); }
+static bool asks_path_tables(const sim::SimState* sim) {
+    return sim && sim->moho_pathing() && sim->path_tables() && sim->terrain();
+}
+
+static int push_path_answer(lua_State* L, bool reached, const sim::Vector3& at) {
+    lua_pushboolean(L, reached ? 1 : 0);
+    push_vector3(L, at);
+    return 2;
+}
+
+// unit:CanPathTo(unit or position) -> reached, where its way there ends
+// (cfunc_UnitCanPathToL)
+static int unit_CanPathTo(lua_State* L) {
+    if (lua_gettop(L) != 2) {
+        return arg_count_error(L, "See if the unit can path to the goal", 2, lua_gettop(L));
+    }
+    const auto* unit = check_unit(L);
+    if (!unit) {
+        return luaL_error(L, "Game object has been destroyed");
+    }
+    const auto* target = check_unit(L, 2);
+    const sim::Vector3 dest = target ? target->position() : path_place_arg(L, 2);
+    auto* sim = get_sim(L);
+    if (!asks_path_tables(sim)) {
+        return push_grid_reachability(L, unit, dest);
+    }
+    blueprints::Footprint fp = unit->footprint();
+    fp.flags |= blueprints::kFootprintIgnoreStructures;
+    const bool in_range = std::abs(dest.x) < 32768.0f && std::abs(dest.z) < 32768.0f;
+    if (!in_range || sim->footprint_fits_at(fp, dest.x, dest.z) == 0) {
+        return push_path_answer(L, false, unit->position());
+    }
+    const auto answer =
+        sim::can_path_to(*sim, *unit, {sim::footprint_rect(fp, dest.x, dest.z), {}});
+    return push_path_answer(L, answer.reached, answer.at);
+}
+
+// unit:CanPathToRect(min, max) -> reached, where its way there ends
+// (cfunc_UnitCanPathToRectL)
+static int unit_CanPathToRect(lua_State* L) {
+    if (lua_gettop(L) != 3) {
+        return arg_count_error(L, "See if the unit can path to the goal rectangle", 3,
+                               lua_gettop(L));
+    }
+    const auto* unit = check_unit(L);
+    if (!unit) {
+        return luaL_error(L, "Game object has been destroyed");
+    }
+    const sim::Vector3 lo = path_place_arg(L, 2);
+    const sim::Vector3 hi = path_place_arg(L, 3);
+    auto* sim = get_sim(L);
+    if (!asks_path_tables(sim)) {
+        return push_grid_reachability(
+            L, unit, {(lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f});
+    }
+    // No footprint fits off the map, so a corner past its edge may as well be just past it.
+    const auto cell = [](f32 v, u32 size) {
+        const f32 most = static_cast<f32>(size) + 1.0f;
+        return static_cast<i32>(v > -1.0f ? std::min(v, most) : -1.0f);
+    };
+    const u32 width = sim->terrain()->map_width();
+    const u32 height = sim->terrain()->map_height();
+    const sim::OccupancyRect goal{cell(std::floor(lo.x), width), cell(std::floor(lo.z), height),
+                                  cell(std::ceil(hi.x), width), cell(std::ceil(hi.z), height)};
+    const auto answer = sim::can_path_to(*sim, *unit, {goal, {}});
+    return push_path_answer(L, answer.reached, answer.at);
+}
+
+// Not Moho's, and nothing in retail or FAF calls it.
+static int unit_CanPathToCell(lua_State* L) {
+    return unit_CanPathTo(L);
+}
 
 // unit:GetArmorMult(damageType) → multiplier
 static int unit_GetArmorMult(lua_State* L) {
@@ -2514,6 +2585,7 @@ const MethodEntry unit_methods[] = {
     {"SetStat",                     unit_SetStat},
     {"CanPathTo",                   unit_CanPathTo},
     {"CanPathToCell",               unit_CanPathToCell},
+    {"CanPathToRect",               unit_CanPathToRect},
     {"GetAttacker",                 unit_GetAttacker},
     {"SetReclaimable",              entity_SetReclaimable},
     {"SetCapturable",               unit_SetCapturable},
