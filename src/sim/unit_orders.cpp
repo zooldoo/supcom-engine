@@ -2580,6 +2580,25 @@ OrderStep Unit::order_repair(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ
         free_order_reservation(ctx.sim);
         return done();
     };
+    // Work an order not yet at its target finds is an older order's (~CUnitRepairTask).
+    if (!cmd.reached && (is_repairing() || silo_assist_id_ || (is_building() && build_repairs_))) {
+        aim_builder_arms(nullptr, L);
+        if (is_repairing()) {
+            stop_repairing(L, registry);
+        }
+        if (silo_assist_id_) {
+            end_silo_assist(L, registry);
+        }
+        if (is_building() && build_repairs_) {
+            stop_assisting(L, &registry);
+        }
+        if (order_step_ended()) {
+            return OrderStep::Gone;
+        }
+        if (!still_heads(cmd, order_id)) {
+            return OrderStep::Next;
+        }
+    }
     if (!cmd.target_id) {
         return let_go();
     }
