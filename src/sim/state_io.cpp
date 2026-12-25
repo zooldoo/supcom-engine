@@ -216,7 +216,8 @@ constexpr u32 kVersion =
          // 165: recon blips as Moho's ReconBlip entities, ids of their own pool; units' blips
          // 166: the blip an order names
          // 167: the fallen structures a support commander is to rebuild
-         // 168: the flags a navigator's waypoint is driven through by
+         // 168: the flags a navigator's waypoint is driven through by,
+         //      an aircraft's goal position
 
 
 // Past any game's ids (entities_ is indexed by id: a late game's runs to a

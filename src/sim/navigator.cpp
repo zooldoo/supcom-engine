@@ -120,6 +120,7 @@ void Navigator::set_goal(const Vector3& pos) {
 }
 
 void Navigator::set_air_target(const Vector3& at) {
+    air_goal_ = at;
     if (!waypoints_.empty()) {
         waypoints_.back() = at;
     }
@@ -138,6 +139,9 @@ void Navigator::abort_move(bool keep_spline) {
 Vector3 Navigator::goal_pos(const Unit& unit) const {
     if (status_ == Status::Idle) {
         return unit.position();
+    }
+    if (unit.can_fly()) {
+        return air_goal_;
     }
     if (!moho_active_) {
         return goal_;
