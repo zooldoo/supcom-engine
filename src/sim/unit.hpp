@@ -2298,6 +2298,7 @@ public:
     /// do not surface by themselves yet.
     bool auto_surface_mode() const { return auto_surface_mode_; }
     void set_auto_surface_mode(bool v) { auto_surface_mode_ = v; }
+    /// Moho's focus entity where focus_id() has none: what a reclaim or a script made it.
     EntityId focus_entity_id() const { return focus_entity_id_; }
     void set_focus_entity_id(EntityId id) { focus_entity_id_ = id; }
 
@@ -3247,6 +3248,8 @@ private:
     /// Moho's CUnitGuardTask::ShouldAbortGuardForBuilderContext.
     bool guard_ends_for_builder(const UnitCommand& cmd, Unit* ward, SimContext& ctx);
     bool guard_finds_work(Unit* ward, const Vector3& point, SimContext& ctx);
+    /// Moho's CUnitGuardTask::ResolveGuardedReclaimFocusEntity.
+    Entity* guard_reclaim_target(const Unit& ward, const EntityRegistry& registry) const;
     /// Moho's CUnitGuardTask::TryResolveGuardBuildBlueprint.
     const UnitCommand* guard_build_to_take_up(const Unit& ward, SimContext& ctx) const;
     /// The next structure its guard rebuilds (Moho's BuilderGetNextRebuildStructure), taken
@@ -3508,6 +3511,8 @@ private:
     void on_command_added(const UnitCommand& cmd, bool front_changed);
     void on_command_removed(u32 cmd_id, CommandType type, bool front_changed);
     void on_commands_clearing();
+    /// ~CUnitReclaimTask clears the focus its OnEvent set, its reclaim begun or not.
+    void drop_unstarted_reclaim_focus(CommandType ended);
     void on_category_added(u32 cat_id);
     void note_command_edited();
     void note_skirt_changed();

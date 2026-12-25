@@ -679,6 +679,7 @@ void Unit::on_command_removed(u32 cmd_id, CommandType type, bool front_changed) 
     if (front_changed) {
         note_unit_step_and_blocker_changed();
         wake_orders();
+        drop_unstarted_reclaim_focus(type);
     }
     if (destroyed()) return;
     const EntityRegistry* reg = registry();
@@ -694,10 +695,17 @@ void Unit::on_command_removed(u32 cmd_id, CommandType type, bool front_changed) 
     }
 }
 
+void Unit::drop_unstarted_reclaim_focus(CommandType ended) {
+    if (ended == CommandType::Reclaim && !is_reclaiming()) {
+        focus_entity_id_ = EntityId();
+    }
+}
+
 void Unit::on_commands_clearing() {
     ++owner_weapon_epoch_;
     note_unit_step_and_blocker_changed();
     wake_orders();
+    drop_unstarted_reclaim_focus(command_queue_.front().type);
     if (destroyed()) return;
     const EntityRegistry* reg = registry();
     if (!reg) return;
@@ -1524,6 +1532,7 @@ void Unit::end_moved_work(const UnitCommand& cmd, lua_State* L, EntityRegistry& 
         if (reclaim_target_id_) {
             stop_reclaiming(L, &registry);
         }
+        focus_entity_id_ = registry.find(target) ? target : EntityId();
         break;
     case CommandType::Capture:
         if (capture_target_id_) {
@@ -3058,6 +3067,7 @@ void Unit::stop_reclaiming(lua_State* L, EntityRegistry* registry) {
     }
     if (reclaim_target_id_) {
         work_progress_ = 0.0f;
+        focus_entity_id_ = EntityId();
     }
     set_unit_state("Reclaiming", false);
     reclaim_target_id_ = EntityId();
@@ -3295,6 +3305,7 @@ bool Unit::progress_reclaim_assist(bool held, ArmyBrain* army, EntityRegistry& r
             // Its reclaim task's Starting state, a guard's as anyone's: the
             // unit is its focus each tick it wears it down.
             const EntityId target_id = reclaim_target_id_;
+            focus_entity_id_ = target_id;
             notify_focus_assigned(L);
             if (order_step_ended() || reclaim_target_id_ != target_id) {
                 return true;
