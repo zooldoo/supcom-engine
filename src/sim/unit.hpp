@@ -2602,9 +2602,9 @@ public:
     bool has_transport_ai() const;
 
     void attach_to_transport(Unit* transport, EntityRegistry& registry, lua_State* L);
-    /// Hang from the transport's bone that holds our slot (or sit at its
-    /// origin without one): our AttachPoint bone, or centre, on it, facing
-    /// as it does.
+    /// Hang from the transport's bone that holds our slot, by our AttachPoint
+    /// bone or centre; stored, our centre on the transport's. Cargo without a
+    /// slot sits at its origin.
     void hang_from(const Unit& transport);
     /// Moho's CUnitMotion::NotifyDetached, once what held the unit (at orientation `holder`) has
     /// let go of it: an aircraft flies on from there, any other falls, or with `skip_ballistic`
