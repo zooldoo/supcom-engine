@@ -156,6 +156,19 @@ enum class DockPhase : u8 {
     Lift,     ///< released: climbing back to its flying height
 };
 
+/// Moho's CUnitFireAtTask states (ETaskState).
+enum class FireAtPhase : u8 { Preparing, Waiting, Starting, Processing, Complete };
+
+/// Moho's CUnitFireAtTask, the task of a Nuke or Tactical order: the weapon it chose (an index,
+/// -1 none) and its own copy of the order's target, as the task was made.
+struct FireAtTask {
+    FireAtPhase phase = FireAtPhase::Preparing;
+    i32 weapon = -1;
+    Vector3 target_pos;
+    EntityId target_id{};
+    i32 target_point = -1;
+};
+
 struct UnitCommand {
     // What every tick reads of a unit's first order comes first, together
     // (StableQueue::prefetch_front).
@@ -260,7 +273,7 @@ struct UnitCommand {
     /// Moho's factory-issued command: a rally order a unit took from its
     /// factory, or IssueMoveOffFactory's move.
     bool from_factory = false;
-    /// A launch order's weapon has fired for it (runtime state: not sent
+    /// An OverCharge's weapon has fired for it (runtime state: not sent
     /// with the order). The order then ends.
     bool launched = false;
     /// The order has handed its unit to the script (a teleport's
@@ -311,10 +324,11 @@ struct UnitCommand {
     f32 rebuild_bonus = 0;
     EntityId clearing_prop_id{};
     bool clearing_approached = false;
-    /// A launch order's target is within its weapon's range band this tick:
-    /// only then does the weapon take it, as Moho's fire-at task hands the
-    /// weapon its target (runtime state).
+    /// An OverCharge's target is within its weapon's range band this tick
+    /// (runtime state).
     bool in_band = false;
+    /// A Nuke's or Tactical's task, its waits in task_wait. Runtime state.
+    FireAtTask fire_at;
     /// A ferry route's first order: the beacon it loads at (runtime state; 0
     /// until the route starts).
     EntityId beacon_id{};

@@ -455,6 +455,11 @@ void StateIO::save(StateWriter& w, const UnitCommand& c) {
     w.vec3(c.prepared_goal);
     w.vec3(c.prepared_for);
     w.id(c.blip);
+    enum8(w, c.fire_at.phase);
+    w.i32v(c.fire_at.weapon);
+    w.vec3(c.fire_at.target_pos);
+    w.id(c.fire_at.target_id);
+    w.i32v(c.fire_at.target_point);
 }
 
 void StateIO::load(StateReader& r, UnitCommand& c) {
@@ -534,6 +539,11 @@ void StateIO::load(StateReader& r, UnitCommand& c) {
     c.prepared_goal = r.vec3();
     c.prepared_for = r.vec3();
     c.blip = r.id();
+    c.fire_at.phase = enum8<FireAtPhase>(r);
+    c.fire_at.weapon = r.i32v();
+    c.fire_at.target_pos = r.vec3();
+    c.fire_at.target_id = r.id();
+    c.fire_at.target_point = r.i32v();
 }
 
 // ------------------------------------------------------------- Navigator
@@ -1793,6 +1803,8 @@ void StateIO::save(StateWriter& w, const Unit& u) {
     w.b(u.orders_staged_);
     w.b(u.attack_task_);
     w.u32v(u.attack_task_order_);
+    w.b(u.fire_at_order_.has_value());
+    w.u32v(u.fire_at_order_.value_or(0));
     w.b(u.auto_overcharge_);
     w.b(u.overcharge_paused_);
     w.b(u.cloaked_);
@@ -2593,6 +2605,9 @@ void StateIO::load(StateReader& r, Unit& u, SimState& sim) {
     u.orders_staged_ = r.b();
     u.attack_task_ = r.b();
     u.attack_task_order_ = r.u32v();
+    const bool fires_at = r.b();
+    const u32 fire_at_order = r.u32v();
+    u.fire_at_order_ = fires_at ? std::optional<u32>(fire_at_order) : std::nullopt;
     u.auto_overcharge_ = r.b();
     u.overcharge_paused_ = r.b();
     u.cloaked_ = r.b();

@@ -651,6 +651,16 @@ void Weapon::fire_at_order(Unit& owner, EntityRegistry& registry, lua_State* L,
     if (!enabled || fire_on_death || !manual_fire || max_range <= 0) {
         return;
     }
+    if (!overcharge) {
+        if (const std::optional<Vector3> at = target_point(registry)) {
+            last_order_point = at;
+        } else if (target_entity_id) {
+            target_entity_id = EntityId();
+            target_held = true;
+        }
+        update_aim(owner, registry);
+        return;
+    }
     const TargetMark previous = target_mark();
     take_order_target(owner, registry);
     if (aim_spot_target != target_entity_id) {
@@ -664,6 +674,34 @@ void Weapon::fire_at_order(Unit& owner, EntityRegistry& registry, lua_State* L,
         return;
     }
     fire_direct(owner, registry, L, sim);
+}
+
+void Weapon::fire_launch(Unit& owner, const FireAtTask& task, EntityRegistry& registry,
+                         lua_State* L, const SimState* sim) {
+    const TargetMark previous = target_mark();
+    if (task.target_id) {
+        const Entity* target = registry.find(task.target_id);
+        const bool gone = !target || target->destroyed();
+        set_target_entity(gone ? EntityId() : task.target_id);
+        target_held = gone;
+    } else {
+        set_target_ground(task.target_pos);
+    }
+    last_order_point = target_point(registry);
+    if (!(target_mark() == previous)) {
+        pick_aim_spot(registry, sim);
+    }
+    script_target_changed(owner, registry, L, previous);
+    if (owner.destroyed() || owner.is_dying() || owner.is_stunned()) {
+        return;
+    }
+    if (L && fires_through_script()) {
+        call_script(L, "OnFire");
+    } else if ((counted_projectile && owner.silo_ammo(nuke_weapon) <= 0) ||
+               !try_fire(owner, registry, L, sim)) {
+        return;
+    }
+    ++shots_at_target;
 }
 
 void Weapon::fire_direct(Unit& owner, EntityRegistry& registry, lua_State* L, const SimState* sim) {

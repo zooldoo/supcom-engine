@@ -26,6 +26,7 @@ class Projectile;
 class SimRandom;
 class SimState;
 class Unit;
+struct FireAtTask;
 
 struct LiveWeaponTrack {
     LiveWeaponTrack();
@@ -447,8 +448,12 @@ public:
     /// Moho's attacker stage: CFireWeaponTask, then CAcquireTargetTask.
     void update(Unit& owner, EntityRegistry& registry, lua_State* L,
                 const SimState* sim = nullptr);
-    /// Moho's CUnitFireAtTask, in its unit's order step.
+    /// A ManualFire weapon's tick, after its unit's orders: an OverCharge takes its order's target
+    /// and fires; any other only aims at the target it has (its launch order fires it).
     void fire_at_order(Unit& owner, EntityRegistry& registry, lua_State* L, const SimState* sim);
+    /// A launch order's shot: Moho's UnitWeapon::SetTarget, then UnitWeapon::Fire.
+    void fire_launch(Unit& owner, const FireAtTask& task, EntityRegistry& registry, lua_State* L,
+                     const SimState* sim);
 
     /// Fire the weapon at current target. Returns true if fired.
     /// Fire one projectile from `spawn_pos` at `target` (when null: at its

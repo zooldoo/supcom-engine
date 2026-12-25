@@ -706,6 +706,8 @@ TEST_CASE("A moving unit whose order finds its target in reach brakes along one 
         gun.manual_fire = true;
         gun.counted_projectile = true;
         gun.nuke_weapon = what == "launch a nuke";
+        gun.max_projectile_storage = 1;
+        gun.projectile_bp_id = "/missile";
         w.issue(b, gun.nuke_weapon ? CommandType::Nuke : CommandType::Tactical, x + 8.0f, 63.0f,
                 true);
     }
@@ -797,4 +799,24 @@ TEST_CASE("A unit that comes in reach of what it attacks stops the tick after it
     CHECK(b.navigator().is_moving());
     w.sim.tick();
     CHECK_FALSE(b.navigator().is_moving());
+}
+
+TEST_CASE("A launch walks to the nearest free place to its target, or to where it backs off",
+          "[order-switch][launch]") {
+    const bool too_close = GENERATE(false, true);
+    CAPTURE(too_close);
+    World w;
+    Unit& b = *w.make("helper", 40.5f, 60.5f);
+    osc::sim::Weapon& gun = World::arm(b);
+    gun.manual_fire = true;
+    gun.counted_projectile = true;
+    gun.min_range = 10.0f;
+    // Backing off from 45.5 it would go to 45.5 - 11
+    const f32 x = too_close ? 34.5f : 90.5f;
+    w.make("pgen", x + 0.5f, 60.0f, 2);
+    w.issue(b, CommandType::Tactical, too_close ? 45.5f : x, 60.5f, true);
+    w.sim.tick();
+    // PrepareMove's ring is twice the footprint's side out: the place on it nearest the unit
+    CHECK(b.navigator().goal().x == (too_close ? x + 2.0f : x - 2.0f));
+    CHECK(b.navigator().goal().z == 60.5f);
 }
