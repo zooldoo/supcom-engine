@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <limits>
 #include <memory>
 #include <map>
 #include <optional>
@@ -66,6 +67,18 @@ struct ResourceState {
     f32 reclaimed = 0.0f; ///< a float, as Moho's mTotals.mReclaimed
     f32 max_storage = 200.0f;
 };
+
+/// `held` with a storage of `amount` more: Moho's CEconStorage::Chng adds int64(float). It stops
+/// at an i64's ends.
+inline i64 add_storage(i64 held, f64 amount) {
+    constexpr i64 kMost = std::numeric_limits<i64>::max();
+    const auto v = static_cast<f32>(amount);
+    const i64 whole = v >= 0x1p63f ? kMost : v > -0x1p63f ? static_cast<i64>(v) : -kMost;
+    if (whole > 0) {
+        return held > kMost - whole ? kMost : held + whole;
+    }
+    return held < -kMost - whole ? -kMost : held + whole;
+}
 
 struct EconomyState {
     ResourceState mass;
@@ -179,11 +192,11 @@ public:
     }
     /// The same, given per second.
     void bank(f64 mass, f64 energy);
-    void count_storage(f64 held_mass, f64 held_energy) {
+    void count_storage(i64 held_mass, i64 held_energy) {
         economy_.mass.max_storage =
-            static_cast<f32>(std::max(0.0, extra_storage_mass_ + held_mass));
+            static_cast<f32>(std::max(i64{0}, add_storage(held_mass, extra_storage_mass_)));
         economy_.energy.max_storage =
-            static_cast<f32>(std::max(0.0, extra_storage_energy_ + held_energy));
+            static_cast<f32>(std::max(i64{0}, add_storage(held_energy, extra_storage_energy_)));
     }
     /// Units' production and an ally's overflow: also Moho's mPendingResources (Economy_Trend_*).
     void bank_pending(const EconValue& tick) {
@@ -212,10 +225,13 @@ public:
     f64 extra_storage_mass() const { return extra_storage_mass_; }
     f64 extra_storage_energy() const { return extra_storage_energy_; }
     void set_extra_storage(f64 mass, f64 energy) {
-        economy_.mass.max_storage += static_cast<f32>(mass - extra_storage_mass_);
-        economy_.energy.max_storage += static_cast<f32>(energy - extra_storage_energy_);
+        const i64 held_mass =
+            add_storage(add_storage(0, economy_.mass.max_storage), -extra_storage_mass_);
+        const i64 held_energy =
+            add_storage(add_storage(0, economy_.energy.max_storage), -extra_storage_energy_);
         extra_storage_mass_ = mass;
         extra_storage_energy_ = energy;
+        count_storage(held_mass, held_energy);
     }
     /// The share of what it asked the economy's last tick granted each
     /// resource, as Moho reports it (mLastUseActual over the requests).
