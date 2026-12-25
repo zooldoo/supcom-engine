@@ -5430,13 +5430,11 @@ void Unit::update_current_layer(const map::Terrain* terrain, lua_State* L) {
             if (walks_seabed()) {
                 set_layer_with_callback("Seabed", L);
             } else if (floats) {
-                // It settles onto the water where it is (SnapToWater: the water's surface, or
-                // just over the ground, upright)
                 if (layer_transition_duration_ != 0.0f) {
                     const Vector3& at = position();
-                    const f32 water = terrain->has_water() ? terrain->water_elevation() : -10000.0f;
-                    begin_layer_transition({at.x, std::max(ground + 0.25f, water), at.z},
-                                           tilt_to(orientation(), {0.0f, 1.0f, 0.0f}));
+                    const GroundStance stance =
+                        snap_to_water(*terrain, at.x, at.z, orientation(), 0.0f);
+                    begin_layer_transition({at.x, stance.y, at.z}, stance.orientation);
                 }
                 set_layer_with_callback("Water", L);
             }
@@ -5959,18 +5957,20 @@ Vector3 Unit::dive_lean_normal(f32 diving_speed) {
         return {0.0f, 1.0f, 0.0f};
     }
     auto& fx = ensure_motion_fx();
+    // Moho keeps a hover's lean and a hull's rock in one vector.
+    Vector3& tilt = is_hover() ? fx.hover_tilt : fx.body_tilt;
     // Its rock first: the recoil, damped, moves the tilt, which the hull's
     // stability pulls back on (0x006C1350). Neither tips it up or down.
-    fx.body_tilt.y = 0.0f;
+    tilt.y = 0.0f;
     fx.recoil_impulse.y = 0.0f;
     const f32 damping = 1.0f - fx.roll_damping;
     fx.recoil_impulse = {fx.recoil_impulse.x * damping, fx.recoil_impulse.y * damping,
                          fx.recoil_impulse.z * damping};
-    fx.body_tilt = {fx.body_tilt.x + fx.recoil_impulse.x, fx.body_tilt.y + fx.recoil_impulse.y,
-                    fx.body_tilt.z + fx.recoil_impulse.z};
-    fx.recoil_impulse = {fx.recoil_impulse.x - fx.body_tilt.x * fx.roll_stability,
-                         fx.recoil_impulse.y - fx.body_tilt.y * fx.roll_stability,
-                         fx.recoil_impulse.z - fx.body_tilt.z * fx.roll_stability};
+    tilt = {tilt.x + fx.recoil_impulse.x, tilt.y + fx.recoil_impulse.y,
+            tilt.z + fx.recoil_impulse.z};
+    fx.recoil_impulse = {fx.recoil_impulse.x - tilt.x * fx.roll_stability,
+                         fx.recoil_impulse.y - tilt.y * fx.roll_stability,
+                         fx.recoil_impulse.z - tilt.z * fx.roll_stability};
     Vector3 target;
     if (vert_motion_ != VertMotion::None) {
         const Quaternion& q = orientation();
@@ -5983,8 +5983,7 @@ Vector3 Unit::dive_lean_normal(f32 diving_speed) {
     }
     fx.dive_lean.x = target.x * 0.25f + fx.dive_lean.x * 0.75f;
     fx.dive_lean.z = target.z * 0.25f + fx.dive_lean.z * 0.75f;
-    return normalized(
-        {fx.dive_lean.x + fx.body_tilt.x, 1.0f + fx.body_tilt.y, fx.dive_lean.z + fx.body_tilt.z});
+    return normalized({fx.dive_lean.x + tilt.x, 1.0f + tilt.y, fx.dive_lean.z + tilt.z});
 }
 
 void Unit::set_layer_with_callback(const std::string& new_layer, lua_State* L) {

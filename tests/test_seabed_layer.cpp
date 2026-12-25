@@ -11,6 +11,7 @@
 #include "map/heightmap.hpp"
 #include "map/terrain.hpp"
 #include "sim/manipulator.hpp"
+#include "sim/pose.hpp"
 #include "sim/sim_state.hpp"
 #include "sim/unit.hpp"
 #include "sim/unit_command.hpp"
@@ -436,4 +437,115 @@ TEST_CASE("A floating unit is stopped while it crosses the shore", "[seabed][lay
     events = heard();
     REQUIRE(events.size() == at_crossing + 1);
     CHECK((events.back() == "Cruise<Stopped" || events.back() == "TopSpeed<Stopped"));
+}
+
+TEST_CASE("A floating unit reaching the water settles on the tilt of its rock, stepped once more",
+          "[seabed][layer-transition]") {
+    // Moho's SnapToWater and CalcRollHack, with RollDamping 0.5 and RollStability 0.2.
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    lake(sim);
+    const bool rocks = GENERATE(false, true);
+    CAPTURE(rocks);
+    Unit* u = mover(sim, "RULEUMT_AmphibiousFloating", 70.0f, 40.0f);
+    u->set_layer_transition_duration(4.0f);
+    u->push_command(move_to({30.0f, 0.0f, 40.0f}), true);
+    ticks(sim, 5);
+    if (rocks) {
+        u->add_recoil_impulse({0.5f, 0.0f, 4.0f});
+    }
+    const Vector3 recoil = u->recoil_impulse();
+    REQUIRE((std::abs(recoil.z) > 0.1f) == rocks);
+
+    Vector3 from;
+    osc::sim::Quaternion facing;
+    tick_until(
+        [&] {
+            from = u->position();
+            facing = u->orientation();
+            REQUIRE(u->recoil_impulse().z == recoil.z); // land doesn't step it
+            sim.tick();
+        },
+        "the unit's layer becomes Water", 200, [&] { return u->layer() == "Water"; });
+    REQUIRE(u->in_layer_transition());
+
+    const f32 tilt_x = recoil.x * 0.5f;
+    const f32 tilt_z = recoil.z * 0.5f;
+    const auto stepped_once = [&] {
+        CHECK(u->body_tilt().x == Catch::Approx(tilt_x));
+        CHECK(u->body_tilt().z == Catch::Approx(tilt_z));
+        CHECK(u->recoil_impulse().x == Catch::Approx(tilt_x - tilt_x * 0.2f));
+        CHECK(u->recoil_impulse().z == Catch::Approx(tilt_z - tilt_z * 0.2f));
+    };
+    stepped_once();
+
+    ticks(sim, 38);
+    REQUIRE_FALSE(u->in_layer_transition());
+    stepped_once();
+    const auto target = osc::sim::tilt_to(facing, {tilt_x, 1.0f, tilt_z});
+    const Vector3 up = osc::sim::quat_rotate(osc::sim::quat_nlerp(facing, target, 39.0f / 40.0f),
+                                             {0.0f, 1.0f, 0.0f});
+    const Vector3 got = osc::sim::quat_rotate(u->orientation(), {0.0f, 1.0f, 0.0f});
+    CHECK(got.x == Catch::Approx(up.x).margin(1e-5));
+    CHECK(got.y == Catch::Approx(up.y).margin(1e-5));
+    CHECK(got.z == Catch::Approx(up.z).margin(1e-5));
+    CHECK((got.y < 0.999f) == rocks);
+}
+
+TEST_CASE("A hover reaching the water steps the recoil into its lean",
+          "[seabed][layer-transition]") {
+    // Moho's CalcRollHack reads a hover's lean and a hull's rock from the same vector.
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    lake(sim);
+    Unit* u = mover(sim, "RULEUMT_Hover", 70.0f, 40.0f);
+    u->set_layer_transition_duration(4.0f);
+    u->push_command(move_to({30.0f, 0.0f, 40.0f}), true);
+    ticks(sim, 5);
+    u->add_recoil_impulse({0.5f, 0.0f, 4.0f});
+    const Vector3 recoil = u->recoil_impulse();
+    tick_until([&] { sim.tick(); }, "the hover's layer becomes Water", 200,
+               [&] { return u->layer() == "Water"; });
+    REQUIRE(u->in_layer_transition());
+    // No BankingSlope: its hover tick keeps 0.8 of the lean and adds none.
+    CHECK(u->hover_tilt().z == Catch::Approx(recoil.z * 0.5f * 0.8f));
+    CHECK(u->recoil_impulse().z == Catch::Approx(recoil.z * 0.5f - recoil.z * 0.5f * 0.2f));
+    CHECK(u->body_tilt().z == 0.0f);
+}
+
+TEST_CASE("A floating unit reaching the water on a deck settles at the height the deck raises it",
+          "[seabed][layer-transition]") {
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    lake(sim);
+    const bool deck = GENERATE(false, true);
+    CAPTURE(deck);
+    Unit* u = mover(sim, "RULEUMT_AmphibiousFloating", 70.0f, 64.0f);
+    u->set_layer_transition_duration(4.0f);
+    ticks(sim, 2); // its box has met what it stands on, so it keeps what it is given
+    if (deck) {
+        auto f = std::make_unique<Unit>();
+        f->set_army(0);
+        f->set_position({55.0f, kWater, 64.0f});
+        f->set_max_health(100.0f);
+        f->set_health(100.0f);
+        f->set_raised_platforms(
+            {-6.0f, -6.0f, 1.5f, 6.0f, -6.0f, 1.5f, -6.0f, 6.0f, 1.5f, 6.0f, 6.0f, 1.5f});
+        u->set_raised_platform_candidates({sim.entity_registry().register_entity(std::move(f))});
+    }
+    u->push_command(move_to({30.0f, 0.0f, 64.0f}), true);
+    Vector3 from;
+    tick_until(
+        [&] {
+            from = u->position();
+            sim.tick();
+        },
+        "the unit's layer becomes Water", 200, [&] { return u->layer() == "Water"; });
+    REQUIRE(u->in_layer_transition());
+    REQUIRE((u->raised_platform() != nullptr) == deck);
+    const f32 bed = sim.terrain()->get_terrain_height(from.x, from.z);
+    const f32 to_y = std::max(bed + 0.25f, kWater + (deck ? 1.5f : 0.0f));
+    ticks(sim, 38);
+    REQUIRE_FALSE(u->in_layer_transition());
+    CHECK(u->position().y == Catch::Approx(from.y + (to_y - from.y) * 39.0f / 40.0f));
 }
