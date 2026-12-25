@@ -3302,14 +3302,28 @@ static int l_AddCommandFeedbackBlip(lua_State* /*L*/) {
     return 0;
 }
 
-/// GetUnitById(entityId) — retrieves a unit table by entity ID.
+/// GetUnitById(id): Moho's cfunc_GetUnitByIdUserL. A player's session holds only
+/// their army's units, an observer's every army's (Unit::UpdateVisibility).
 static int l_GetUnitById(lua_State* L) {
+    if (lua_gettop(L) != 1) {
+        return arg_count_error(L, "GetUnitById(id)", 1, lua_gettop(L));
+    }
     auto* sim = get_sim(L);
-    if (!sim) { lua_pushnil(L); return 1; }
-
-    luaL_checknumber(L, 1);
-    auto* entity = sim->entity_registry().find(sim::to_entity_id(L, 1, sim->entity_registry()));
-    if (!entity || entity->destroyed()) {
+    if (!sim) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const char* text = lua_tostring(L, 1);
+    if (!text) {
+        return arg_type_error(L, 1, "string");
+    }
+    const auto id = static_cast<i32>(
+        std::clamp<long long>(std::strtoll(text, nullptr, 10), INT32_MIN, INT32_MAX));
+    const sim::EntityRegistry& registry = sim->entity_registry();
+    sim::Entity* entity = registry.find(registry.live_id(static_cast<u32>(id)));
+    const int focus = focus_army(L);
+    if (!entity || !entity->is_unit() || entity->destroyed() ||
+        (focus >= 0 && entity->army() != focus)) {
         lua_pushnil(L);
         return 1;
     }
