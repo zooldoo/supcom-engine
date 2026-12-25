@@ -12,7 +12,9 @@
 #include "lua/sim_bindings.hpp"
 #include "map/heightmap.hpp"
 #include "map/terrain.hpp"
+#include "sim/flight_math.hpp"
 #include "sim/projectile.hpp"
+#include "sim/sim_random.hpp"
 #include "sim/sim_state.hpp"
 
 extern "C" {
@@ -77,6 +79,11 @@ struct Launch {
         add(osc::blueprints::BlueprintType::Projectile,
             "{BlueprintId = '/homing', Physics = {TrackTarget = true, DirectionY = 0,"
             " DirectionXRange = 0, DirectionZRange = 0, InitialSpeed = 50}}");
+        add(osc::blueprints::BlueprintType::Projectile,
+            "{BlueprintId = '/speedless', Physics = {UseGravity = false}}");
+        add(osc::blueprints::BlueprintType::Projectile,
+            "{BlueprintId = '/bomb', Physics = {RealisticOrdinance = true, InitialSpeed = 4}}");
+        add(osc::blueprints::BlueprintType::Projectile, "{BlueprintId = '/bare'}");
         store.expose_to_lua(L);
         REQUIRE(state
                     .do_string("Plain = setmetatable({}, {__index = moho.unit_methods})"
@@ -303,4 +310,92 @@ TEST_CASE("SetVelocity takes a speed or three components, nothing else", "[proje
     w.shot("EM.CreateProjectile(tank, '/still', 0, 0, 0, 0, 0, 1)");
     run(w, "local ok, err = pcall(moho.projectile_methods.SetVelocity, shot, 1, 2, 3, 4)\n"
            "assert(not ok and string.find(err, 'expected 2 or 4 but got 5'), err)\n");
+}
+
+namespace {
+
+/// A shell, `parent` in Lua, facing `facing` and flying at `velocity`
+Projectile& child_parent(Launch& w, const osc::sim::Quaternion& facing,
+                         const osc::sim::Vector3& velocity) {
+    Projectile& p = w.shot("EM.CreateProjectile(tank, '/still', 0, 5, 0, 0, 0, 1)");
+    p.set_orientation(facing);
+    p.place_now();
+    p.velocity = velocity;
+    run(w, "parent = shot");
+    return p;
+}
+
+const Projectile& child_of_parent(Launch& w, const std::string& bp) {
+    return w.shot("moho.projectile_methods.CreateChildProjectile(parent, '" + bp + "')");
+}
+
+void check_bits(const osc::sim::Vector3& got, const osc::sim::Vector3& want) {
+    CHECK(std::bit_cast<osc::u32>(got.x) == std::bit_cast<osc::u32>(want.x));
+    CHECK(std::bit_cast<osc::u32>(got.y) == std::bit_cast<osc::u32>(want.y));
+    CHECK(std::bit_cast<osc::u32>(got.z) == std::bit_cast<osc::u32>(want.z));
+}
+
+} // namespace
+
+TEST_CASE("A child projectile leaves along its parent's nose at its own InitialSpeed",
+          "[projectile][launch]") {
+    const osc::sim::Quaternion facing = osc::sim::euler_to_quat(0.7f, 0.4f, 0.2f);
+    const osc::sim::Vector3 nose = osc::sim::forward_moho(facing);
+    const osc::sim::Vector3 along{nose.x * 4.0f, nose.y * 4.0f, nose.z * 4.0f};
+    const osc::sim::Vector3 across{0.0f, -7.0f, 3.0f};
+    for (const bool agree : {false, true}) {
+        for (const bool dying : {false, true}) {
+            CAPTURE(agree, dying);
+            Launch w;
+            const osc::sim::Vector3 velocity = agree ? along : across;
+            child_parent(w, facing, velocity);
+            if (dying) {
+                run(w, "EM.Destroy(parent)");
+            }
+            check_bits(child_of_parent(w, "/still").velocity, along);
+            // InitialSpeed 0, and none (Moho's default, 1)
+            CHECK(length(child_of_parent(w, "/spinner").velocity) == 0.0f);
+            check_bits(child_of_parent(w, "/speedless").velocity, nose);
+            check_bits(child_of_parent(w, "/bare").velocity, nose);
+            // A bomb, and no such blueprint: its parent's
+            check_bits(child_of_parent(w, "/bomb").velocity, velocity);
+            check_bits(child_of_parent(w, "/none").velocity, velocity);
+        }
+    }
+}
+
+TEST_CASE("A child projectile's speed is spread by its InitialSpeedRange, by the draws any "
+          "projectile makes",
+          "[projectile][launch]") {
+    Launch w;
+    const osc::sim::Quaternion facing = osc::sim::euler_to_quat(0.7f, 0.4f, 0.2f);
+    const Projectile& parent = child_parent(w, facing, {0.0f, -7.0f, 3.0f});
+    osc::sim::SimRandom& random = w.sim.entity_registry().sim_random();
+    osc::sim::SimRandom expected = random;
+    Projectile like;
+    like.set_blueprint_id("/debris");
+    like.launcher_id = parent.launcher_id;
+    const f32 speed = like.apply_blueprint_physics(w.state.raw(), &expected).initial_speed;
+    REQUIRE(speed != 6.5f);
+    const osc::sim::Vector3 nose = osc::sim::forward_moho(facing);
+    check_bits(child_of_parent(w, "/debris").velocity,
+               {nose.x * speed, nose.y * speed, nose.z * speed});
+    CHECK(random.next_u32() == expected.next_u32());
+}
+
+TEST_CASE("A child projectile carries its parent's damage", "[projectile][launch]") {
+    for (const bool armed : {false, true}) {
+        CAPTURE(armed);
+        Launch w;
+        Projectile& parent = child_parent(w, {0, 0, 0, 1}, {0.0f, 0.0f, 4.0f});
+        if (armed) {
+            parent.damage_amount = 55.0f;
+            parent.damage_radius = 3.0f;
+            parent.damage_type = "Overcharge";
+        }
+        const Projectile& child = child_of_parent(w, "/still");
+        CHECK(child.damage_amount == (armed ? 55.0f : 0.0f));
+        CHECK(child.damage_radius == (armed ? 3.0f : 0.0f));
+        CHECK(child.damage_type == (armed ? "Overcharge" : "Normal"));
+    }
 }
