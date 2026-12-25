@@ -4197,7 +4197,11 @@ void SimState::tick_unit_orders() {
 
     const auto run_orders = [&](Unit& unit) {
         entity_registry_.set_orders_running(&unit);
-        unit.tick_commands(SECONDS_PER_TICK, ctx);
+        if (unit.take_task_delay()) {
+            unit.tick_delayed_task(ctx);
+        } else {
+            unit.tick_commands(SECONDS_PER_TICK, ctx);
+        }
         entity_registry_.set_orders_running(nullptr);
     };
 

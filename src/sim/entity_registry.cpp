@@ -736,6 +736,10 @@ void EntityRegistry::wake_orders(Unit& unit) {
     if (orders_running_ == &unit || find(unit.entity_id()) != &unit) {
         return;
     }
+    delay_orders(unit);
+}
+
+void EntityRegistry::delay_orders(Unit& unit) {
     unit.set_orders_at(static_cast<u32>(orders_.size()));
     orders_.push_back(unit.entity_id());
 }

@@ -1256,6 +1256,10 @@ public:
     void wake_orders();
     bool orders_staged() const { return orders_staged_; }
     void set_orders_staged(bool staged) { orders_staged_ = staged; }
+    /// Its order thread, delayed to the end of this pass of stage B, has only its script task's
+    /// TaskTick to run there (Moho's task status -4).
+    void tick_delayed_task(SimContext& ctx);
+    bool take_task_delay() { return std::exchange(task_delayed_, false); }
     u32 orders_at() const { return orders_at_; }
     void set_orders_at(u32 at) { orders_at_ = at; }
     /// Moho's CUnitCommandQueue::NeedsUIRefresh: a head order of these types
@@ -3356,6 +3360,8 @@ private:
     /// A Script order (M206w): its task made at the front of the queue, then
     /// its TaskTick each tick it asks for, its status deciding what follows.
     OrderStep order_script(UnitCommand& cmd, SimContext& ctx);
+    /// The task of the front order ticked until a status ends the step.
+    OrderStep run_script_task(u32 serial, SimContext& ctx);
     /// Make `cmd`'s task: its class, its object, OnCreate(args). False if
     /// the scripts destroyed the unit.
     bool start_script_task(UnitCommand& cmd, lua_State* L);
@@ -3589,6 +3595,7 @@ private:
         int object_ref = -2;    ///< its Lua object (LUA_NOREF: none runs)
         u32 wait = 0;           ///< ticks to skip before its next TaskTick
         bool suspended = false; ///< asleep until its order goes (Suspend)
+        int ticks = 0;          ///< TaskTicks this tick, by Repeat and Delay
     };
     struct CarrierLanding {
         EntityId carrier{};
@@ -4078,6 +4085,7 @@ private:
     bool busy_ = false;
     bool block_command_queue_ = false;
     bool orders_staged_ = false;
+    bool task_delayed_ = false; // transient: taken before the pass ends
     bool can_take_damage_ = true;
     bool can_be_killed_ = true;
     bool cloaked_ = false;

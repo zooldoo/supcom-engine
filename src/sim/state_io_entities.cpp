@@ -1464,6 +1464,7 @@ void StateIO::save(StateWriter& w, const Unit& u) {
     w.i32v(st_run.object_ref);
     w.u32v(st_run.wait);
     w.b(st_run.suspended);
+    // ticks: counted anew each tick
     w.u32v(u.next_task_serial_);
     w.i32v(u.script_task_result_);
     const auto& enhancements = u.enhancements();
@@ -1791,6 +1792,7 @@ void StateIO::save(StateWriter& w, const Unit& u) {
     w.u32v(u.aborted_command_);
     // orders_at_: its place in the registry's orders, set as they load
     w.b(u.orders_staged_);
+    // task_delayed_: taken in the orders pass that sets it
     w.b(u.attack_task_);
     w.u32v(u.attack_task_order_);
     w.b(u.auto_overcharge_);

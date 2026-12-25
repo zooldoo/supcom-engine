@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "core/test_status.hpp"
 #include "lua/lua_state.hpp"
@@ -83,6 +84,18 @@ struct TaskSim {
             })
             Forever = class({ TaskTick = function(self) note('x') return 0 end })
             Mute = class({ TaskTick = function(self) note('mute') end })
+            -- Seq, its Payload logged with each tick; `during[Payload]` runs in it
+            Named = class({
+                OnCreate = function(self, args) self.CommandData = args self.At = 0 end,
+                TaskTick = function(self)
+                    local name = self.CommandData.Payload
+                    self.At = self.At + 1
+                    note(name .. sim_tick())
+                    if during and during[name] then during[name]() end
+                    return self.CommandData.Statuses[self.At] or self.CommandData.Rest
+                end,
+                OnDestroy = function(self) note(self.CommandData.Payload .. ' ends') end,
+            })
             Unit = class({
                 TaskTick = function(self)
                     note(tostring(self:GetUnit() == unit_object))
@@ -95,6 +108,7 @@ struct TaskSim {
                 ['/lua/sim/tasks/Broken.lua'] = { Broken = Broken },
                 ['/lua/sim/tasks/Forever.lua'] = { Forever = Forever },
                 ['/lua/sim/tasks/Mute.lua'] = { Mute = Mute },
+                ['/lua/sim/tasks/Named.lua'] = { Named = Named },
                 ['/lua/sim/tasks/Unit.lua'] = { Unit = Unit },
                 ['/lua/sim/ScriptTask.lua'] = { ScriptTask = ScriptTask },
             }
@@ -228,6 +242,86 @@ TEST_CASE("A Script task ends with its order: cleared, replaced, suspended, abor
     w.sim.tick();
     CHECK(w.log() == "create nil,tick 7,destroy 7");
     CHECK(u.command_queue().empty());
+}
+
+TEST_CASE("A Script task that delays ticks again in the same tick, after the other units' orders",
+          "[script_orders]") {
+    const bool delay = GENERATE(true, false);
+    CAPTURE(delay);
+    TaskSim w;
+    const EntityId a = w.spawn();
+    const EntityId b = w.spawn();
+    const std::string first = delay ? "-4" : "1";
+    w.unit(a).push_command(
+        w.script("{ TaskName = 'Named', Payload = 'a', Statuses = { " + first + ", 3, 1, -1 } }"),
+        false);
+    w.unit(b).push_command(w.script("{ TaskName = 'Named', Payload = 'b', Statuses = {}, "
+                                    "Rest = 1 }"),
+                           false);
+    w.sim.tick();
+    CHECK(w.log() == (delay ? "a1,b1,a1" : "a1,b1"));
+    // The delayed thread stays at the end of the stage's list, as in Moho
+    w.clear_log();
+    for (int i = 0; i < 4; ++i) {
+        w.sim.tick();
+    }
+    CHECK(w.log() == (delay ? "b2,b3,a3,b4,a4,a ends,b5" : "a2,b2,b3,a4,b4,a5,a ends,b5"));
+}
+
+TEST_CASE("A delayed Script task doesn't tick again once its order or its unit is gone",
+          "[script_orders]") {
+    const bool dies = GENERATE(false, true);
+    CAPTURE(dies);
+    TaskSim w;
+    const EntityId a = w.spawn();
+    const EntityId b = w.spawn();
+    w.unit(a).push_command(w.script("{ TaskName = 'Named', Payload = 'a', Statuses = { -4 }, "
+                                    "Rest = 1 }"),
+                           false);
+    w.unit(b).push_command(w.script("{ TaskName = 'Named', Payload = 'b', Statuses = {}, "
+                                    "Rest = 1 }"),
+                           false);
+    lua_State* L = w.L;
+    lua_newtable(L);
+    lua_pushstring(L, "b");
+    lua_pushlightuserdata(L, &w.unit(a));
+    lua_pushcclosure(
+        L,
+        dies ? +[](lua_State* s) {
+            static_cast<Unit*>(lua_touserdata(s, lua_upvalueindex(1)))->begin_dying();
+            return 0;
+        }
+             : +[](lua_State* s) {
+                   static_cast<Unit*>(lua_touserdata(s, lua_upvalueindex(1)))->clear_commands();
+                   return 0;
+               },
+        1);
+    lua_rawset(L, -3);
+    lua_setglobal(L, "during");
+    w.sim.tick();
+    CHECK(w.log() == (dies ? "a1,b1" : "a1,b1,a ends"));
+}
+
+TEST_CASE("A Script task delaying for ever ticks 64 times in a tick, reported, then in the next",
+          "[script_orders]") {
+    TaskSim w;
+    CountingLuaFailures counting;
+    const EntityId a = w.spawn();
+    const EntityId b = w.spawn();
+    for (const EntityId id : {a, b}) {
+        w.unit(id).push_command(
+            w.script(id == a ? "{ TaskName = 'Named', Payload = 'a', Statuses = {}, Rest = -4 }"
+                             : "{ TaskName = 'Named', Payload = 'b', Statuses = {}, Rest = 1 }"),
+            false);
+    }
+    for (int tick = 1; tick <= 2; ++tick) {
+        w.clear_log();
+        w.sim.tick();
+        const std::string ticks = w.log();
+        CHECK(std::count(ticks.begin(), ticks.end(), 'a') == 64);
+        CHECK(std::count(ticks.begin(), ticks.end(), 'b') == 1);
+        CHECK(osc::test_status::failure_count() == tick);
+    }
 }
 
 TEST_CASE("A Script task's unit dying or destroyed ends it", "[script_orders]") {

@@ -144,6 +144,8 @@ public:
     const std::vector<EntityId>& orders() const { return orders_; }
     Unit* orders_unit(size_t at) const;
     void wake_orders(Unit& unit);
+    /// The unit whose orders run moves to the end of the list, to run there again this pass.
+    void delay_orders(Unit& unit);
     /// Ask for what the orders stage reads of the units after the one at `at`, before it is run.
     void prefetch_orders(size_t at) const noexcept;
     void set_orders_running(const Unit* unit) { orders_running_ = unit; }

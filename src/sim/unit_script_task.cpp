@@ -31,8 +31,8 @@ constexpr int kTaskSuspend = -2;
 constexpr int kTaskDelay = -4; // (Abort is -3: it ends the order, as Done does)
 constexpr int kTaskRepeat = 0;
 
-/// How often a task may repeat within one tick before it has to wait for
-/// the next: Moho would spin for ever.
+/// How often a task may repeat, or delay, within one tick before it has to
+/// wait for the next: Moho would spin for ever.
 constexpr int kMaxRepeats = 64;
 
 void warn(const std::string& message) {
@@ -175,7 +175,20 @@ OrderStep Unit::order_script(UnitCommand& cmd, SimContext& ctx) {
         if (!still_heads(cmd, order_id)) return OrderStep::Next;
         if (!start_script_task(cmd, L)) return OrderStep::Gone;
     }
-    const u32 serial = script_task_serial();
+    auto& st = structure_cold_->script_task;
+    st.ticks = 0;
+    if (st.suspended) {
+        return OrderStep::Hold;
+    }
+    if (st.wait > 0) {
+        --st.wait;
+        return OrderStep::Hold;
+    }
+    return run_script_task(st.serial, ctx);
+}
+
+OrderStep Unit::run_script_task(u32 serial, SimContext& ctx) {
+    lua_State* L = ctx.L;
     // Its order still at the front, and the task still its own (a script
     // may clear the queue, or end the task, under it)
     const auto still_running = [&] {
@@ -186,14 +199,9 @@ OrderStep Unit::order_script(UnitCommand& cmd, SimContext& ctx) {
         end_script_task(L);
         return order_step_ended() ? OrderStep::Gone : OrderStep::Next;
     }
-    auto& st = structure_cold_->script_task;
-    if (st.suspended) return OrderStep::Hold;
-    if (st.wait > 0) {
-        --st.wait;
-        return OrderStep::Hold;
-    }
 
-    for (int repeat = 0; repeat < kMaxRepeats; ++repeat) {
+    while (structure_cold_->script_task.ticks < kMaxRepeats) {
+        ++structure_cold_->script_task.ticks;
         const int status = tick_script_task(L);
         if (order_step_ended()) {
             return OrderStep::Gone;
@@ -207,8 +215,13 @@ OrderStep Unit::order_script(UnitCommand& cmd, SimContext& ctx) {
             structure_cold_->script_task.suspended = true;
             return OrderStep::Hold;
         }
-        if (status > 0 || status == kTaskDelay) {
-            // Wait (1) and Delay: next tick; n > 1: n - 1 ticks on
+        if (status == kTaskDelay) {
+            task_delayed_ = true;
+            ctx.registry.delay_orders(*this);
+            return OrderStep::Hold;
+        }
+        if (status > 0) {
+            // Wait (1): next tick; n > 1: n - 1 ticks on
             structure_cold_->script_task.wait = status > 1 ? static_cast<u32>(status - 2) : 0;
             return OrderStep::Hold;
         }
@@ -224,6 +237,12 @@ OrderStep Unit::order_script(UnitCommand& cmd, SimContext& ctx) {
     warn(fmt::format("Script task of unit {} repeated {} times in a tick", entity_id(),
                      kMaxRepeats));
     return OrderStep::Hold;
+}
+
+void Unit::tick_delayed_task(SimContext& ctx) {
+    if (has_script_task() && !dying_ && !order_step_ended()) {
+        run_script_task(script_task_serial(), ctx);
+    }
 }
 
 } // namespace osc::sim
