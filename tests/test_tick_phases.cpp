@@ -1678,8 +1678,10 @@ TEST_CASE("A salvo with a muzzle delay stops at the end of its unit's death tick
         w.sim.tick();
     }
     REQUIRE(w.number("killed") > 0);
-    REQUIRE(w.run("after = 0 for _, t in shots do if t >= killed then after = after + 1 end end"
-                  " fired = table.concat(shots, ' ')"));
+    REQUIRE(w.run("after = 0 fired = '' for _, t in shots do"
+                  "   if t >= killed then after = after + 1 end"
+                  "   fired = fired .. t .. ' '"
+                  " end"));
     CAPTURE(w.number("killed"), w.text("fired"));
     CHECK(w.number("after") == (on_a_shot ? 1.0f : 0.0f));
 }
@@ -1756,9 +1758,9 @@ TEST_CASE("A killed unit's weapons hear OnDestroy at the end of its death tick a
                   "   WaitTicks(2)"
                   "   shooter:Kill()"
                   "   killed = GetGameTick()"
-                  "   table.insert(counts, moho.unit_methods.GetWeaponCount(shooter))"
+                  "   table.insert(counts, tostring(moho.unit_methods.GetWeaponCount(shooter)))"
                   "   WaitTicks(1)"
-                  "   table.insert(counts, moho.unit_methods.GetWeaponCount(shooter))"
+                  "   table.insert(counts, tostring(moho.unit_methods.GetWeaponCount(shooter)))"
                   " end)"));
     for (int t = 0; t < 5; ++t) {
         w.sim.tick();
@@ -2065,7 +2067,8 @@ struct Recon : Phases {
     }
 
     std::vector<int> ticks(const char* global) {
-        REQUIRE(run(std::string("listed = table.concat(") + global + ", ' ')"));
+        REQUIRE(run(std::string("listed = '' for _, t in ipairs(") + global +
+                    ") do listed = listed .. t .. ' ' end"));
         std::istringstream in(text("listed"));
         std::vector<int> out;
         for (int t = 0; in >> t;) {
