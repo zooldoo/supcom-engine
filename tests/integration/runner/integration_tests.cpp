@@ -2148,6 +2148,11 @@ void test_toggle(TestContext& ctx) {
                 return
             end
 
+            for _, cap in {'RULEUTC_ShieldToggle', 'RULEUTC_ProductionToggle',
+                           'RULEUTC_GenericToggle'} do
+                acu:AddToggleCap(cap)
+            end
+
             -- Test 1: SetScriptBit with string name
             acu:SetScriptBit('RULEUTC_ShieldToggle', true)
             local v1 = acu:GetScriptBit('RULEUTC_ShieldToggle')
@@ -2166,25 +2171,25 @@ void test_toggle(TestContext& ctx) {
                 LOG('TOGGLE TEST 2 FAILED: expected false, got true')
             end
 
-            -- Test 3: GetScriptBit with numeric index
+            -- Test 3: GetScriptBit with a cap's value
             acu:SetScriptBit('RULEUTC_ProductionToggle', true)
-            local v3 = acu:GetScriptBit(4)  -- bit 4 = Production
+            local v3 = acu:GetScriptBit(16)  -- RULEUTC_ProductionToggle
             if v3 then
-                LOG('TOGGLE TEST 3 PASSED: GetScriptBit(4) -> true')
+                LOG('TOGGLE TEST 3 PASSED: GetScriptBit(16) -> true')
             else
                 LOG('TOGGLE TEST 3 FAILED: expected true, got false')
             end
             acu:SetScriptBit('RULEUTC_ProductionToggle', false)
 
             -- Test 4: ToggleScriptBit
-            acu:ToggleScriptBit(6)  -- GenericToggle, was false
-            local v4 = acu:GetScriptBit(6)
+            acu:ToggleScriptBit(64)  -- RULEUTC_GenericToggle, was false
+            local v4 = acu:GetScriptBit(64)
             if v4 then
-                LOG('TOGGLE TEST 4 PASSED: ToggleScriptBit(6) flipped to true')
+                LOG('TOGGLE TEST 4 PASSED: ToggleScriptBit(64) flipped to true')
             else
                 LOG('TOGGLE TEST 4 FAILED: expected true after toggle')
             end
-            acu:ToggleScriptBit(6)  -- flip back
+            acu:ToggleScriptBit(64)  -- flip back
 
             -- Test 5: AddToggleCap / TestToggleCaps
             acu:AddToggleCap('RULEUTC_ShieldToggle')
@@ -21604,13 +21609,16 @@ void test_gameui(TestContext& ctx, const std::function<void(int)>& pump_frames,
     play(1);
     {
         lua_getglobal(L, "__osc_test_acu_id");
-        const auto* e = ctx.sim.entity_registry().find(
+        auto* e = ctx.sim.entity_registry().find(
             osc::sim::to_entity_id(L, -1, ctx.sim.entity_registry()));
         lua_pop(L, 1);
         if (e && e->is_unit() && static_cast<const osc::sim::Unit*>(e)->is_paused())
             spdlog::info("[PASS] Test 10j: ProcessInfo SetPaused paused the unit");
         else
             osc::test_status::fail("[FAIL] Test 10j: ProcessInfo SetPaused did not pause");
+        if (e && e->is_unit()) { // Tests 10n to 10p switch it
+            static_cast<osc::sim::Unit*>(e)->add_toggle_cap("RULEUTC_GenericToggle");
+        }
     }
     lua_ok("Test 10k: unpause", "GetSelectedUnits()[1]:ProcessInfo('SetPaused', 'false')");
     play(1);

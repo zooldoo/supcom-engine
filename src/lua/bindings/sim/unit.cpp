@@ -44,6 +44,7 @@
 #include "map/pathfinding_grid.hpp"
 #include "sim/weapon.hpp"
 #include "blueprints/blueprint_store.hpp"
+#include "blueprints/flag_enums.hpp"
 #include "audio/sound_manager.hpp"
 #include "ui/ui_control.hpp"
 #include "ui/world_view.hpp"
@@ -61,6 +62,7 @@
 #include "lua/mp_net_state.hpp"
 #include "lua/sim_sync.hpp"
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <map>
 #include <chrono>
@@ -1081,102 +1083,73 @@ static int unit_GetRallyPoint(lua_State* L) {
 // Toggle / Script Bit helpers
 // ====================================================================
 
-/// Map RULEUTC_* toggle cap name to script bit index (0-8). Returns -1 if unknown.
-static i32 toggle_cap_to_bit(const char* name) {
-    if (std::strcmp(name, "RULEUTC_ShieldToggle") == 0) return 0;
-    if (std::strcmp(name, "RULEUTC_WeaponToggle") == 0) return 1;
-    if (std::strcmp(name, "RULEUTC_JammingToggle") == 0) return 2;
-    if (std::strcmp(name, "RULEUTC_IntelToggle") == 0) return 3;
-    if (std::strcmp(name, "RULEUTC_ProductionToggle") == 0) return 4;
-    if (std::strcmp(name, "RULEUTC_StealthToggle") == 0) return 5;
-    if (std::strcmp(name, "RULEUTC_GenericToggle") == 0) return 6;
-    if (std::strcmp(name, "RULEUTC_SpecialToggle") == 0) return 7;
-    if (std::strcmp(name, "RULEUTC_CloakToggle") == 0) return 8;
-    return -1;
-}
-
-/// Fire OnScriptBitSet(bit) or OnScriptBitClear(bit) Lua callback on a unit.
-static void fire_script_bit_callback(lua_State* L, sim::Unit* u, i32 bit, bool set) {
-    if (!u || u->lua_table_ref() < 0) return;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, u->lua_table_ref());
-    int tbl = lua_gettop(L);
-    lua_pushstring(L, set ? "OnScriptBitSet" : "OnScriptBitClear");
-    lua_gettable(L, tbl);
-    if (lua_isfunction(L, -1)) {
-        lua_pushvalue(L, tbl); // self
-        lua_pushnumber(L, static_cast<lua_Number>(bit));
-        if (lua_pcall(L, 2, 0, 0) != 0) {
-            spdlog::warn("{} error: {}",
-                         set ? "OnScriptBitSet" : "OnScriptBitClear",
-                         lua_tostring(L, -1));
-            lua_pop(L, 1);
-        }
-    } else {
-        lua_pop(L, 1); // non-function
+/// The script bit of the toggle cap that argument 2 names, or that its number is the value of; none
+/// for a value that is no cap's.
+static std::optional<i32> script_bit_arg(lua_State* L) {
+    const char* text = lua_tostring(L, 2);
+    if (!text) {
+        arg_type_error(L, 2, "string");
+        return std::nullopt;
     }
-    lua_pop(L, 1); // tbl
+    const u32 cap = blueprints::parse_flag_enum(blueprints::kToggleCapsEnum, text).value_or(0);
+    if (cap < 1 || cap > 0x100) {
+        return std::nullopt;
+    }
+    return static_cast<i32>(std::bit_width(cap)) - 1;
 }
 
-// SetScriptBit(self, capNameOrBit, value)
+// SetScriptBit(self, capName, value)
 static int unit_SetScriptBit(lua_State* L) {
-    auto* u = check_unit(L);
-    if (!u) return 0;
-
-    // Arg 2: string (RULEUTC_* name) or number (bit index)
-    // Use lua_type() not lua_isstring/lua_isnumber — Lua 5.0 coerces numbers↔strings
-    i32 bit = -1;
-    if (lua_type(L, 2) == LUA_TNUMBER) {
-        bit = static_cast<i32>(lua_tonumber(L, 2));
-    } else if (lua_type(L, 2) == LUA_TSTRING) {
-        bit = toggle_cap_to_bit(lua_tostring(L, 2));
+    const int n = lua_gettop(L);
+    if (n != 3) {
+        return arg_count_error(L, "Set the script bit that matches the string to the desired state",
+                               3, n);
     }
-    if (bit < 0 || bit > 8) return 0;
-
-    bool value = lua_toboolean(L, 3) != 0;
-    bool old_value = u->get_script_bit(bit);
-    u->set_script_bit(bit, value);
-
-    // Only fire callback if state actually changed (prevents infinite recursion)
-    if (value != old_value) {
-        fire_script_bit_callback(L, u, bit, value);
+    auto* u = check_unit(L);
+    if (!u) {
+        return 0;
+    }
+    const std::optional<i32> bit = script_bit_arg(L);
+    const bool value = arg_boolean(L, 3);
+    if (bit) {
+        u->set_script_bit(*bit, value, L);
     }
     return 0;
 }
 
-// GetScriptBit(self, capNameOrBit)
+// GetScriptBit(self, capName)
 static int unit_GetScriptBit(lua_State* L) {
-    auto* u = check_unit(L);
-    if (!u) { lua_pushboolean(L, 0); return 1; }
-
-    // Use lua_type() not lua_isstring/lua_isnumber — Lua 5.0 coerces numbers↔strings
-    i32 bit = -1;
-    if (lua_type(L, 2) == LUA_TNUMBER) {
-        bit = static_cast<i32>(lua_tonumber(L, 2));
-    } else if (lua_type(L, 2) == LUA_TSTRING) {
-        bit = toggle_cap_to_bit(lua_tostring(L, 2));
+    const int n = lua_gettop(L);
+    if (n != 2) {
+        return arg_count_error(
+            L, "Get the current toggle state of the script bit that matches the string", 2, n);
     }
-
-    lua_pushboolean(L, u->get_script_bit(bit) ? 1 : 0);
+    auto* u = check_unit(L);
+    if (!u) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const std::optional<i32> bit = script_bit_arg(L);
+    if (!bit) {
+        return 0;
+    }
+    lua_pushboolean(L, u->get_script_bit(*bit) ? 1 : 0);
     return 1;
 }
 
-// ToggleScriptBit(self, bit)
+// ToggleScriptBit(self, capName)
 static int unit_ToggleScriptBit(lua_State* L) {
-    auto* u = check_unit(L);
-    if (!u) return 0;
-
-    // Use lua_type() — Lua 5.0 coerces numbers↔strings
-    i32 bit = -1;
-    if (lua_type(L, 2) == LUA_TNUMBER) {
-        bit = static_cast<i32>(lua_tonumber(L, 2));
-    } else if (lua_type(L, 2) == LUA_TSTRING) {
-        bit = toggle_cap_to_bit(lua_tostring(L, 2));
+    const int n = lua_gettop(L);
+    if (n != 2) {
+        return arg_count_error(L, "Toggle the script bit that matches the string", 2, n);
     }
-    if (bit < 0 || bit > 8) return 0;
-
-    u->toggle_script_bit(bit);
-    bool new_value = u->get_script_bit(bit);
-    fire_script_bit_callback(L, u, bit, new_value);
+    auto* u = check_unit(L);
+    if (!u) {
+        return 0;
+    }
+    if (const std::optional<i32> bit = script_bit_arg(L)) {
+        u->toggle_script_bit(*bit, L);
+    }
     return 0;
 }
 
