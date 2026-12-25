@@ -785,3 +785,115 @@ TEST_CASE("A transport comes down over its pickup a step a tick, ready for its c
     CHECK(descending > 5);
     CHECK(ready == low + 1);
 }
+
+namespace {
+
+/// Transports and their cargo. What the army's brain and the units' scripts hear is `heard`; a
+/// unit is a script global named by its tag.
+struct Boarding : World {
+    Boarding() {
+        lua_State* L = state.raw();
+        for (const char* bp : {
+                 "{BlueprintId = 'gate', Categories = {'AIR', 'MOBILE', 'TRANSPORTATION',"
+                 " 'TELEPORTATION'}, Defense = {MaxHealth = 100}, SizeX = 2, SizeZ = 2,"
+                 " Footprint = {SizeX = 2, SizeZ = 2}, Air = {CanFly = true, MaxAirspeed = 10},"
+                 " Physics = {MotionType = 'RULEUMT_Air', MaxSpeed = 10, Elevation = 10}}",
+                 "{BlueprintId = 'platform', Categories = {'STRUCTURE', 'AIRSTAGINGPLATFORM'},"
+                 " Defense = {MaxHealth = 100}, SizeX = 2, SizeZ = 2,"
+                 " Footprint = {SizeX = 2, SizeZ = 2}, Physics = {MotionType = 'RULEUMT_None'}}",
+             }) {
+            REQUIRE(state.do_string(std::string("return ") + bp).ok());
+            store.register_blueprint(L, osc::blueprints::BlueprintType::Unit, lua_gettop(L));
+            lua_settop(L, 0);
+        }
+        store.expose_to_lua(L);
+        lua_pushstring(L, "__osc_unit_script_classes");
+        lua_rawget(L, LUA_REGISTRYINDEX);
+        for (const char* id : {"gate", "platform"}) {
+            lua_pushstring(L, id);
+            lua_getglobal(L, "Plain");
+            lua_rawset(L, -3);
+        }
+        lua_settop(L, 0);
+        lua_newtable(L);
+        lua_pushvalue(L, -1);
+        lua_setglobal(L, "brain");
+        sim.get_army(0)->set_lua_table_ref(luaL_ref(L, LUA_REGISTRYINDEX));
+        run(R"(
+            heard = ''
+            function brain:OnTransportFull() heard = heard .. 'brain full; ' end
+            function Plain:OnTransportFull() heard = heard .. self.tag .. ' full; ' end
+        )");
+    }
+
+    void run(const std::string& code) {
+        const auto r = state.do_string(code);
+        INFO((r.ok() ? std::string() : r.error().message));
+        REQUIRE(r.ok());
+    }
+
+    Unit& make(const std::string& tag, const char* bp, f32 x, f32 z) {
+        Unit& u = *World::make(bp, x, z);
+        run(tag + " = made " + tag + ".tag = '" + tag + "'");
+        return u;
+    }
+
+    std::string heard() {
+        lua_State* L = state.raw();
+        lua_getglobal(L, "heard");
+        std::string s = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        return s;
+    }
+
+    /// `u` told to board `transport`: by a load order, or by the transport's own reverse load.
+    void board(Unit& u, Unit& transport, bool reverse = false) {
+        osc::sim::UnitCommand load;
+        load.type = reverse ? osc::sim::CommandType::TransportReverseLoad
+                            : osc::sim::CommandType::TransportLoad;
+        load.target_id = reverse ? u.entity_id() : transport.entity_id();
+        load.target_pos = transport.position();
+        sim.number_command(load);
+        if (reverse) {
+            load.assigned_id = transport.entity_id();
+            transport.push_command(load, false);
+        }
+        u.push_command(load, true);
+    }
+};
+
+} // namespace
+
+TEST_CASE("The army's brain hears that a transport is full, not the transport, unless it is a "
+          "teleporter, a staging platform, an AssistMove's, a ferry or a guard",
+          "[air_landing][transport]") {
+    struct Load {
+        const char* bp;
+        const char* state;
+        bool hears;
+    };
+    const Load load = GENERATE(Load{"ferry", "", true}, Load{"gate", "", false},
+                               Load{"platform", "", false}, Load{"ferry", "AssistMoving", false},
+                               Load{"ferry", "Ferrying", false}, Load{"ferry", "Guarding", false});
+    const int room = GENERATE(1, 2);
+    CAPTURE(load.bp, load.state, room);
+    Boarding w;
+    Unit& transport = w.make("transport", load.bp, 40.0f, 40.0f);
+    transport.set_transport_capacity(room);
+    Unit& a = w.make("a", "tank", 60.0f, 40.0f);
+    Unit& b = w.make("b", "tank", 62.0f, 40.0f);
+    if (*load.state) {
+        w.run("function Plain:OnStartTransportLoading() self:SetUnitState('" +
+              std::string(load.state) + "', true) end");
+    }
+    w.board(a, transport);
+    w.board(b, transport);
+    osc::sim::UnitCommand own;
+    own.type = osc::sim::CommandType::TransportLoad;
+    own.target_id = transport.entity_id();
+    transport.push_command(own, true);
+    tick_until([&] { w.sim.tick(); }, "the transport gives its slots", 10,
+               [&] { return !transport.pickup_ids().empty(); });
+    CHECK(transport.pickup_ids().size() == static_cast<size_t>(room));
+    CHECK(w.heard() == (load.hears && room == 1 ? "brain full; " : ""));
+}

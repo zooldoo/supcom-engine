@@ -4253,8 +4253,13 @@ bool Unit::begin_pickup(const std::vector<Unit*>& wanted, bool announce_full, lu
         centre = {centre.x + c.unit->position().x, centre.y + c.unit->position().y,
                   centre.z + c.unit->position().z};
     }
-    if (full && announce_full) {
-        call_lua_method(L, "OnTransportFull");
+    static const CategoryName kTeleportation{"TELEPORTATION"};
+    if (full && announce_full && !is_staging_platform() && !has_category(kTeleportation) &&
+        !has_unit_state(UnitState::AssistMoving) && !has_unit_state(UnitState::Ferrying) &&
+        !guarding() && !has_unit_state(UnitState::Guarding)) {
+        if (SimState* sim = sim_state()) {
+            sim->brain_hears(army(), "OnTransportFull");
+        }
         if (order_step_ended()) {
             return false;
         }
