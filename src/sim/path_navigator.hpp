@@ -61,7 +61,7 @@ public:
     PathNavigator& operator=(const PathNavigator&) = delete;
 
     void set_unit(const blueprints::Footprint& fp, i32 footprint_class, bool on_water);
-    /// CAiNavigatorLand::ApplyGoalAndStartPathing: drop the old path, take
+    /// CAiNavigatorLand::ApplyGoalAndStartPathing: drop the old goal, take
     /// `goal`, note the unit's cell at (x, z), and ask next tick.
     void set_goal(const NavGoal& goal, f32 x, f32 z);
     /// Moho's UpdateCurrentPosition, once a tick: `world` and `queue` are
@@ -82,8 +82,9 @@ public:
     /// CAiSteeringImpl calls once a unit pushed back off a cell it won't fit
     /// settles): the next update asks the way to its next cell afresh.
     void request_repath() { repath_requested_ = true; }
-    /// Moho's ResetPathState: no path, no listening, Idle. A search already
-    /// queued stays queued, unheard, as Moho's does.
+    /// Moho's ResetPathState: Idle, no listening, no windows remembered. The path, its last node
+    /// index and the no-progress count, among others, stay for the next goal. A search already
+    /// queued stays queued, unheard (Moho takes it off).
     void reset();
 
     State state() const { return state_; }
