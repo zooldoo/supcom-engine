@@ -4545,6 +4545,12 @@ struct RandomCaller {
     RandomCaller& operator=(const RandomCaller&) = delete;
 };
 
+/// x86's truncation to an integer: 0x80000000 for NaN and for what doesn't fit.
+static i32 truncated_i32(f64 value) {
+    return value > -2147483649.0 && value < 2147483648.0 ? static_cast<i32>(value)
+                                                         : std::numeric_limits<i32>::min();
+}
+
 /// Random() -> [0, 1); Random(n) -> an integer in [1, n]; Random(a, b) ->
 /// an integer in [a, b] (either order).
 static int l_Random(lua_State* L) {
@@ -4568,27 +4574,48 @@ static int l_Random(lua_State* L) {
     return 1;
 }
 
-/// math.random in the sim state: Lua 5.0's contract (errors included) on the
-/// session's stream, instead of the C library's rand(), which differs
-/// between platforms and is shared with the UI state and the renderer.
+/// The state of the sim's math.random, MSVC's rand(): in the registry, so a snapshot of the Lua
+/// heap carries it.
+static u32& math_random_state(lua_State* L) {
+    static constexpr const char* kKey = "__osc_math_random";
+    lua_pushstring(L, kKey);
+    lua_rawget(L, LUA_REGISTRYINDEX);
+    auto* state = static_cast<u32*>(lua_touserdata(L, -1));
+    lua_pop(L, 1);
+    if (!state) {
+        lua_pushstring(L, kKey);
+        state = static_cast<u32*>(lua_newuserdata(L, sizeof(u32)));
+        *state = 1;
+        lua_rawset(L, LUA_REGISTRYINDEX);
+    }
+    return *state;
+}
+
+/// Moho's math_random, which draws before it reads its arguments.
 static int l_sim_math_random(lua_State* L) {
-    auto* session = session_random(L);
-    if (!session) return luaL_error(L, "math.random: no sim");
-    auto& rng = *session;
-    const RandomCaller caller(rng, L);
+    u32& state = math_random_state(L);
+    state = state * 214013u + 2531011u;
+    const u32 drawn = ((state >> 16) & 0x7FFFu) % 0x7FFFu;
+    const f32 sample = static_cast<f32>(drawn) * 3.0518509447574615e-05f;
+    // floor(n * sample), the product rounded once: sample is a multiple of 2^-30
+    const auto scaled = [sample](i32 n) {
+        const i64 product = static_cast<i64>(n) * static_cast<i64>(sample * 0x1p30f);
+        return std::floor(static_cast<f32>(product) * 0x1p-30f);
+    };
     switch (lua_gettop(L)) {
-    case 0: lua_pushnumber(L, rng.next_double()); break;
+    case 0: lua_pushnumber(L, sample); break;
     case 1: {
-        const int u = luaL_checkint(L, 1);
+        const i32 u = truncated_i32(luaL_checknumber(L, 1));
         luaL_argcheck(L, 1 <= u, 1, "interval is empty");
-        lua_pushnumber(L, static_cast<lua_Number>(rng.next_int(1, u)));
+        lua_pushnumber(L, scaled(u) + 1.0f);
         break;
     }
     case 2: {
-        const int l = luaL_checkint(L, 1);
-        const int u = luaL_checkint(L, 2);
+        const i32 l = truncated_i32(luaL_checknumber(L, 1));
+        const i32 u = truncated_i32(luaL_checknumber(L, 2));
         luaL_argcheck(L, l <= u, 2, "interval is empty");
-        lua_pushnumber(L, static_cast<lua_Number>(rng.next_int(l, u)));
+        const auto span = static_cast<i32>(static_cast<u32>(u) - static_cast<u32>(l) + 1u);
+        lua_pushnumber(L, static_cast<f64>(scaled(span)) + l);
         break;
     }
     default: return luaL_error(L, "wrong number of arguments");
@@ -4596,12 +4623,11 @@ static int l_sim_math_random(lua_State* L) {
     return 1;
 }
 
-/// math.randomseed in the sim state reseeds the session's stream (as
-/// deterministic as the seed a script passes).
+/// Moho's math_randomseed: the seed's low 32 bits, 0 for NaN and for what doesn't fit 64.
 static int l_sim_math_randomseed(lua_State* L) {
-    auto* session = session_random(L);
-    if (!session) return luaL_error(L, "math.randomseed: no sim");
-    session->seed(static_cast<u64>(static_cast<i64>(luaL_checkint(L, 1))));
+    const f64 seed = luaL_checknumber(L, 1);
+    const bool fits = seed >= -0x1p63 && seed < 0x1p63;
+    math_random_state(L) = fits ? static_cast<u32>(static_cast<i64>(seed)) : 0u;
     return 0;
 }
 
@@ -6716,7 +6742,6 @@ void register_sim_bindings(LuaState& state, sim::SimState& sim) {
     register_core_bindings(state);
     state.register_function("Random", l_Random);
     {
-        // math.random/randomseed on the session's stream (see above).
         lua_State* L = state.raw();
         lua_pushstring(L, "math");
         lua_rawget(L, LUA_GLOBALSINDEX);
