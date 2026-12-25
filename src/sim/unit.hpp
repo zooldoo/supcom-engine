@@ -3073,6 +3073,8 @@ private:
     /// CUnitGuardTask::UpdateGuardFollowMoveGoal, for a flier the engine flies by a course or
     /// leaves where it is: a goal other than its own cell works the flag out.
     void follow_goal_set(const Vector3& goal);
+    /// CUnitMotion::SetTarget on an aircraft: its vertical states cleared, its landing given up.
+    void drop_landing_for_goal(SimState* sim);
     /// Walk toward work out of reach (the goal set when the order sent the
     /// unit): nav_update, first asking again for a path the pathfinder put
     /// off (the navigator keeps a throttled request without retrying it).
