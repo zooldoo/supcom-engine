@@ -676,3 +676,93 @@ TEST_CASE("A game saved with a formation under way goes on as the original",
     CHECK(units[2]->command_queue().empty());
     CHECK(std::abs(units[2]->position().x - 69.5f) < 1.0f);
 }
+
+TEST_CASE("GetCurrentMoveLocation is the head order's ground target, or false",
+          "[formation][orders][unit-state]") {
+    World w;
+    Unit& a = w.tank(20.5f, 20.5f);
+    Unit& b = w.tank(28.5f, 20.5f);
+    w.name("a", a);
+    w.name("b", b);
+    const auto at = [&](const char* unit, f32 x, f32 y, f32 z) {
+        w.run("local p = " + std::string(unit) +
+              ":GetCurrentMoveLocation() assert(p, 'false')"
+              " assert(p[1] == " +
+              std::to_string(x) + " and p[2] == " + std::to_string(y) +
+              " and p[3] == " + std::to_string(z) + ", p[1] .. ',' .. p[2] .. ',' .. p[3])");
+    };
+    const auto none = [&] { w.run("assert(a:GetCurrentMoveLocation() == false)"); };
+    const auto give = [&](CommandType type, bool on_unit) {
+        UnitCommand c;
+        c.type = type;
+        c.target_pos = {60.0f, 10.0f, 70.0f};
+        if (on_unit) {
+            c.target_id = b.entity_id();
+            c.target_pos = b.position();
+        }
+        a.push_command(c, true);
+    };
+
+    SECTION("no order") {
+        none();
+    }
+    SECTION("an order at a point") {
+        for (const CommandType type : {CommandType::Move, CommandType::Attack, CommandType::Patrol,
+                                       CommandType::AggressiveMove}) {
+            CAPTURE(static_cast<int>(type));
+            give(type, false);
+            at("a", 60.0f, 10.0f, 70.0f);
+        }
+    }
+    SECTION("an order on a unit") {
+        for (const CommandType type :
+             {CommandType::Attack, CommandType::Reclaim, CommandType::Repair, CommandType::Capture,
+              CommandType::TransportLoad, CommandType::Dock, CommandType::Sacrifice}) {
+            CAPTURE(static_cast<int>(type));
+            give(type, true);
+            at("a", 0.0f, 0.0f, 0.0f);
+        }
+    }
+    SECTION("an order of another kind") {
+        give(CommandType::Guard, true);
+        none();
+        for (const CommandType type :
+             {CommandType::Guard, CommandType::BuildMobile, CommandType::Teleport,
+              CommandType::TransportUnload, CommandType::Nuke}) {
+            CAPTURE(static_cast<int>(type));
+            give(type, false);
+            none();
+        }
+    }
+    SECTION("a formation's move: the group's point, not the unit's place") {
+        w.order({&a, &b}, World::move(60.5f, 60.5f));
+        w.ticks(5);
+        REQUIRE(w.goal(a) != w.goal(b));
+        at("a", 60.5f, 10.0f, 60.5f);
+        at("b", 60.5f, 10.0f, 60.5f);
+    }
+    SECTION("a fight a patrol or guard broke off for: that patrol or guard's") {
+        for (const bool patrol : {true, false}) {
+            CAPTURE(patrol);
+            give(CommandType::Attack, true);
+            UnitCommand fight = a.command_queue().front();
+            (patrol ? fight.from_patrol : fight.from_guard) = true;
+            a.push_command(fight, true);
+            UnitCommand own;
+            own.type = patrol ? CommandType::Patrol : CommandType::Guard;
+            own.target_pos = {60.0f, 10.0f, 70.0f};
+            a.push_command(own, false);
+            if (patrol) {
+                at("a", 60.0f, 10.0f, 70.0f);
+            } else {
+                none();
+            }
+        }
+    }
+    SECTION("no unit, or an argument too many, raises") {
+        const auto gone = w.state.do_string("moho.unit_methods.GetCurrentMoveLocation({})");
+        REQUIRE_FALSE(gone.ok());
+        CHECK(gone.error().message.find("Passed in an invalid unit") != std::string::npos);
+        CHECK_FALSE(w.state.do_string("a:GetCurrentMoveLocation(1)").ok());
+    }
+}

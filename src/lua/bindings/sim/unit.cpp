@@ -179,16 +179,42 @@ static int unit_StopUnitAmbientSound(lua_State* L) {
     return 1;
 }
 
-// unit:GetCurrentMoveLocation(): where it is going (its navigator's goal),
-// or where it is when it isn't.
+// Moho's cfunc_UnitGetCurrentMoveLocationL: the head order's ground target ((0, 0, 0) for one on
+// an entity), or false for an order of no such kind.
 static int unit_GetCurrentMoveLocation(lua_State* L) {
-    auto* u = check_unit(L);
-    if (!u) {
-        push_vector3(L, {0, 0, 0});
-        return 1;
+    if (lua_gettop(L) != 1) {
+        return arg_count_error(L, "Unit:GetCurrentMoveLocation()", 1, lua_gettop(L));
     }
-    push_vector3(L, u->navigator().busy() ? u->navigator().goal() : u->position());
-    return 1;
+    const auto* u = check_unit(L);
+    if (!u) {
+        return luaL_error(L, "UnitScript:GetCurrentMoveLocation Passed in an invalid unit");
+    }
+    const auto& queue = u->command_queue();
+    // What a patrol or guard breaks off for is a task in Moho, not a command.
+    const auto head = std::find_if(queue.begin(), queue.end(), [](const sim::UnitCommand& c) {
+        return !c.from_patrol && !c.from_guard;
+    });
+    switch (head == queue.end() ? 0 : sim::moho_command_number(*head)) {
+    case 2:  // Move
+    case 4:  // FormMove
+    case 10: // Attack
+    case 11: // FormAttack
+    case 16: // Patrol
+    case 18: // FormPatrol
+    case 19: // Reclaim
+    case 20: // Repair
+    case 21: // Capture
+    case 22: // TransportLoadUnits
+    case 23: // TransportReverseLoadUnits
+    case 27: // Upgrade
+    case 32: // Sacrifice
+    case 35: // AggressiveMove
+    case 36: // FormAggressiveMove
+    case 39: // Dock
+        push_vector3(L, head->target_id ? sim::Vector3{} : head->target_pos);
+        return 1;
+    default: lua_pushboolean(L, 0); return 1;
+    }
 }
 
 // ====================================================================
