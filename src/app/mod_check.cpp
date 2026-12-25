@@ -52,7 +52,7 @@ std::string lower(std::string s) {
     return s;
 }
 
-/// Dirname, as the binding: the path up to its last separator.
+/// The path up to its last separator (the Dirname binding keeps a last part without a dot).
 std::string dirname(const std::string& path) {
     const size_t slash = path.find_last_of("/\\");
     return slash == std::string::npos ? std::string() : path.substr(0, slash);

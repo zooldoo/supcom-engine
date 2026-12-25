@@ -19,6 +19,9 @@
 #include <filesystem>
 #include <random>
 #include <spdlog/spdlog.h>
+#include <string>
+#include <utility>
+#include <vector>
 
 extern "C" {
 #include <lua.h>
@@ -170,46 +173,126 @@ static int l_DiskToLocal(lua_State* L) {
     return 1;
 }
 
-/// Basename(path, stripExtension?) — return last component of a path.
-static int l_Basename(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
-    bool strip_ext = lua_toboolean(L, 2) != 0;
+static std::string path_arg(lua_State* L) {
+    const char* text = lua_tostring(L, 1);
+    if (text) {
+        return text;
+    }
+    arg_type_error(L, 1, "string");
+    return {};
+}
 
-    std::string p(path);
-    auto last_sep = p.find_last_of("/\\");
-    std::string basename =
-        (last_sep != std::string::npos) ? p.substr(last_sep + 1) : p;
+/// Moho's `helper` refuses an empty path with an XFileError, which a script gets as its text.
+static void refuse_empty(lua_State* L, const std::string& path, const char* helper) {
+    if (path.empty()) {
+        lua_pushfstring(L, "Moho::%s: Null argument.", helper);
+        lua_error(L);
+    }
+}
 
-    if (strip_ext) {
-        auto dot = basename.find_last_of('.');
-        if (dot != std::string::npos) {
-            basename = basename.substr(0, dot);
+static bool has_drive(const std::string& path) {
+    return path.size() > 1 && path[1] == ':' &&
+           ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'));
+}
+
+/// Moho's FILE_Base.
+static std::string file_base(const std::string& path, bool strip_extension) {
+    std::string base = path.substr(path.find_last_of("/\\") + 1);
+    if (strip_extension) {
+        base = base.substr(0, base.rfind('.'));
+    }
+    return base;
+}
+
+/// Moho's FILE_DirPrefix: a path whose last part has no dot is a folder, given whole.
+static std::string file_dir_prefix(std::string path) {
+    std::replace(path.begin(), path.end(), '\\', '/');
+    const size_t slash = path.rfind('/');
+    if (slash == std::string::npos) {
+        return {};
+    }
+    const size_t end = has_drive(path) && slash == 2 ? 3 : slash;
+    const bool file = path.find('.', slash) != std::string::npos;
+    return file || slash + 1 == path.size() ? path.substr(0, end) : path;
+}
+
+/// Moho's FILE_CollapsePath: the path, and whether no ".." led out of it.
+static std::pair<std::string, bool> file_collapse_path(std::string path) {
+    const bool unc = path.starts_with("//") || path.starts_with("\\\\");
+    const bool drive = has_drive(path);
+    std::replace(path.begin(), path.end(), '\\', '/');
+    const size_t prefix = unc || drive ? 2 : 0;
+    const bool rooted = !unc && path.size() > prefix && path[prefix] == '/';
+
+    std::vector<std::string> parts;
+    bool inside = true;
+    for (size_t at = prefix; at < path.size();) {
+        const size_t end = std::min(path.find('/', at), path.size());
+        std::string part = path.substr(at, end - at);
+        at = end + 1;
+        if (part.empty() || part == ".") {
+            continue;
+        }
+        if (part != "..") {
+            parts.push_back(std::move(part));
+        } else if (!parts.empty()) {
+            parts.pop_back();
+        } else if (!rooted) {
+            parts.push_back(std::move(part));
+            inside = false;
         }
     }
 
-    lua_pushstring(L, basename.c_str());
-    return 1;
-}
-
-/// Dirname(path) — return directory part of a path.
-static int l_Dirname(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
-    std::string p(path);
-    auto last_sep = p.find_last_of("/\\");
-    if (last_sep != std::string::npos) {
-        lua_pushstring(L, p.substr(0, last_sep).c_str());
-    } else {
-        lua_pushstring(L, "");
+    std::string out = path.substr(0, prefix);
+    if (rooted || drive) {
+        out += '/';
     }
+    for (size_t i = 0; i < parts.size(); ++i) {
+        out += parts[i];
+        if (i + 1 < parts.size() || has_drive(parts[i])) {
+            out += '/';
+        }
+    }
+    return {out, inside};
+}
+
+static int l_Basename(lua_State* L) {
+    if (const int n = lua_gettop(L); n != 2) {
+        return arg_count_error(
+            L, "base = Basename(fullPath,stripExtension?) -- return the last component of a path",
+            2, n);
+    }
+    const std::string path = path_arg(L);
+    const bool strip_extension = arg_boolean(L, 2);
+    refuse_empty(L, path, "FILE_Base");
+    lua_pushstring(L, file_base(path, strip_extension).c_str());
     return 1;
 }
 
-/// FileCollapsePath(path) — collapse .. and . in paths.
-static int l_FileCollapsePath(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
-    auto normalized = vfs::VirtualFileSystem::normalize(path);
-    lua_pushstring(L, normalized.c_str());
+static int l_Dirname(lua_State* L) {
+    if (const int n = lua_gettop(L); n != 1) {
+        return arg_count_error(
+            L, "base = Dirname(fullPath) -- return a path with trailing filename removed", 1, n);
+    }
+    const std::string path = path_arg(L);
+    refuse_empty(L, path, "FILE_DirPrefix");
+    lua_pushstring(L, file_dir_prefix(path).c_str());
     return 1;
+}
+
+static int l_FileCollapsePath(lua_State* L) {
+    if (const int n = lua_gettop(L); n != 1) {
+        return arg_count_error(L,
+                               "path = FileCollapsePath(fullPath) -- collapse out any intermediate "
+                               "/./ or /../ directory names from a path",
+                               1, n);
+    }
+    const std::string path = path_arg(L);
+    refuse_empty(L, path, "FILE_CollapsePath");
+    const auto [collapsed, inside] = file_collapse_path(path);
+    lua_pushstring(L, collapsed.c_str());
+    lua_pushboolean(L, inside ? 1 : 0);
+    return 2;
 }
 
 /// Sound({Bank, Cue, ...}) — identity function, returns the table as-is.
