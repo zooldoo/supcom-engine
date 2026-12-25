@@ -720,6 +720,7 @@ void StateIO::save(StateWriter& w, const ThreadManager& t) {
         const ThreadEntry& e = t.threads_[i];
         w.i32v(e.lua_ref);
         w.i32v(e.wrapper_ref);
+        w.i32v(e.wait_ref);
         w.i32v(t.wake_ticks_[i]);
         w.b(e.dead);
         w.b(e.suspended);
@@ -748,7 +749,7 @@ void StateIO::load(StateReader& r, ThreadManager& t) {
     t.resuming_ = false;
     t.running_slot_ = -1;
     t.dead_count_ = 0;
-    const size_t n = r.size(22);
+    const size_t n = r.size(26);
     t.threads_.resize(n);
     t.wake_ticks_.resize(n, 0);
     t.fork_sites_.resize(n);
@@ -757,6 +758,7 @@ void StateIO::load(StateReader& r, ThreadManager& t) {
         e.coroutine = nullptr;
         e.lua_ref = r.i32v();
         e.wrapper_ref = r.i32v();
+        e.wait_ref = r.i32v();
         t.wake_ticks_[i] = r.i32v();
         e.dead = r.b();
         e.suspended = r.b();

@@ -3714,12 +3714,7 @@ static int l_WaitFor(lua_State* L) {
         return 0;
     }
 
-    // Yield with the waitable pointer as a lightuserdata sentinel.
-    // ThreadManager::resume_all() recognizes this and sets wait_until_tick
-    // to INT32_MAX. The owner (manipulator tick or economy event tick)
-    // will wake the thread when the waitable completes.
-    lua_pushlightuserdata(L, waitable);
-    return lua_yield(L, 1);
+    return sim::ThreadManager::wait_for(L, 1, *waitable);
 }
 
 // ====================================================================

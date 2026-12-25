@@ -912,3 +912,67 @@ TEST_CASE("A destroyed event ends the threads waiting on it; one reached wakes t
     CHECK(s.text("woken") == (c.wakes ? "2" : "0"));
     CHECK(s.sim.thread_manager().active_count() == 0);
 }
+
+TEST_CASE("A woken thread waits again if its event was set back before it ran", "[threads]") {
+    const bool set_back = GENERATE(false, true);
+    const bool by_thread = GENERATE(false, true);
+    const int budget = GENERATE(0, 100000);
+    CAPTURE(set_back, by_thread, budget);
+    EventSim s;
+    s.sim.thread_manager().set_instruction_budget(budget);
+    s.spawn();
+    s.run("log = '' e = CreateRotator(u, 0, 'y', 90, 0)"
+          " ForkThread(function() WaitFor(e) log = log .. 'on' end)");
+    s.sim.tick();
+    std::string reach = "e:SetGoal(0)";
+    if (set_back) {
+        reach += " e:SetGoal(90)";
+    }
+    s.run(by_thread ? "ForkThread(function() " + reach + " end)" : reach);
+    s.sim.tick();
+    CHECK(s.text("log") == (set_back ? "" : "on"));
+    s.sim.tick();
+    CHECK(s.text("log") == (set_back ? "" : "on"));
+    CHECK(s.sim.thread_manager().active_count() == (set_back ? 1u : 0u));
+    s.run("e:SetGoal(0)");
+    s.sim.tick();
+    CHECK(s.text("log") == "on");
+    CHECK(s.sim.thread_manager().active_count() == 0);
+}
+
+TEST_CASE("A woken thread saved before it runs asks its event again once loaded",
+          "[threads][snapshot]") {
+    const bool set_back = GENERATE(false, true);
+    CAPTURE(set_back);
+    EventSim s;
+    s.spawn();
+    s.sim.set_recording(true);
+    s.run("log = '' e = CreateRotator(u, 0, 'y', 90, 0)"
+          " ForkThread(function() WaitFor(e) log = log .. 'on' end)");
+    s.sim.tick();
+    s.run(set_back ? "e:SetGoal(0) e:SetGoal(90)" : "e:SetGoal(0)");
+    lua_settop(s.state.raw(), 0);
+    const osc::sim::SavedGame save = osc::sim::save_game(s.sim, "waits");
+    EventSim restored;
+    const std::string err = osc::sim::load_snapshot(restored.sim, save.snapshot);
+    INFO(err);
+    REQUIRE(err.empty());
+    restored.sim.tick();
+    CHECK(restored.text("log") == (set_back ? "" : "on"));
+    restored.run("e:SetGoal(0)");
+    restored.sim.tick();
+    CHECK(restored.text("log") == "on");
+    CHECK(restored.sim.thread_manager().active_count() == 0);
+}
+
+TEST_CASE("A WaitFor that raised under a pcall leaves its thread nothing to wait for",
+          "[threads]") {
+    EventSim s;
+    s.spawn();
+    s.run("e = CreateRotator(u, 0, 'y', 90, 0) ForkThread(function()"
+          " waited = tostring(pcall(function() WaitFor(e) end)) Sleep(1) out = 'on' end)");
+    s.sim.tick();
+    CHECK(s.text("waited") == "false");
+    s.sim.tick();
+    CHECK(s.text("out") == "on");
+}

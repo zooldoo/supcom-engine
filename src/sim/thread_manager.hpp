@@ -22,6 +22,9 @@ struct ThreadEntry {
     // Moho's task keeps its Lua object: scripts hold threads in trash bags,
     // which are weak tables, and one collected there was never killed.
     int wrapper_ref = -2;
+    /// The sim's WaitFor: its event's handle, asked again before the thread goes on
+    /// (Moho's CWaitForTask::mEventObject).
+    int wait_ref = -2;
     bool dead = false;
     /// SuspendCurrentThread: asleep until ResumeThread wakes it.
     bool suspended = false;
@@ -88,6 +91,10 @@ public:
     /// Kill the threads parked on `w`, which is destroyed (Moho's ~CTaskEvent).
     void kill_waiters(Waitable& w);
 
+    /// WaitFor, as a binding's return: the running thread waits on `w`, the event its handle at
+    /// stack `index` names.
+    static int wait_for(lua_State* L, int index, Waitable& w);
+
     /// Moho's thread calls, for a Lua state whose manager registered itself:
     /// CurrentThread() -> the running thread's handle (ForkThread's);
     /// SuspendCurrentThread() -> it sleeps until ResumeThread(handle), as
@@ -147,6 +154,10 @@ private:
     void clear_ref_slot(int ref);
     i32 lookup_ref_slot(int ref) const;
     void mark_dead(size_t slot);
+    /// CWaitForTask::Execute: whether the thread's event isn't signalled (any more), and so it
+    /// waits on.
+    bool waits_again(size_t slot);
+    void drop_wait(ThreadEntry& t);
     /// What a resumed thread does next, by how it stopped (`kind`: lhost.h's LUA_THREAD_*).
     /// True: it runs again at once.
     bool settle(size_t slot, int kind, int ticks, void* waitable, i32 now);

@@ -265,6 +265,17 @@ int ThreadManager::lua_suspend_current_thread(lua_State* L) {
     return lua_yield(L, 0);
 }
 
+int ThreadManager::wait_for(lua_State* L, int index, Waitable& w) {
+    ThreadManager* tm = registered_manager(L);
+    if (ThreadEntry* t = tm ? tm->find_running(L) : nullptr) {
+        tm->drop_wait(*t);
+        lua_pushvalue(L, index);
+        t->wait_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    lua_pushlightuserdata(L, &w);
+    return lua_yield(L, 1);
+}
+
 int ThreadManager::lua_resume_thread(lua_State* L) {
     ThreadManager* tm = registered_manager(L);
     if (!tm || !lua_istable(L, 1)) return 0;
@@ -493,6 +504,9 @@ void ThreadManager::resume_all(u32 current_tick) {
         if (t.dead) {
             continue;
         }
+        if (t.wait_ref >= 0 && waits_again(i)) {
+            continue;
+        }
 
         if (!need_hook && !lua_prof) {
             // Fused L5 hot path: combines nargs, lua_resume, dead check, yield
@@ -584,6 +598,30 @@ void ThreadManager::resume_all(u32 current_tick) {
     }
 }
 
+bool ThreadManager::waits_again(size_t slot) {
+    ThreadEntry& t = threads_[slot];
+    // Through the handle: whoever frees an event clears its _c_object first.
+    void* object = nullptr;
+    lua_rawgeti(L_, LUA_REGISTRYINDEX, t.wait_ref);
+    lua_get_cobject(L_, -1, &object, nullptr, nullptr);
+    lua_pop(L_, 1);
+    auto* event = static_cast<Waitable*>(object);
+    if (event && !event->is_cancelled() && !event->is_done()) {
+        event->add_waiting_thread(t.lua_ref, t.serial);
+        wake_ticks_[slot] = INT32_MAX;
+        return true;
+    }
+    drop_wait(t);
+    return false;
+}
+
+void ThreadManager::drop_wait(ThreadEntry& t) {
+    if (t.wait_ref >= 0) {
+        luaL_unref(L_, LUA_REGISTRYINDEX, t.wait_ref);
+        t.wait_ref = LUA_NOREF;
+    }
+}
+
 bool ThreadManager::settle(size_t slot, int kind, int ticks, void* waitable, i32 now) {
     ThreadEntry& t = threads_[slot];
     if (kind == LUA_THREAD_DEAD) {
@@ -592,6 +630,9 @@ bool ThreadManager::settle(size_t slot, int kind, int ticks, void* waitable, i32
     }
     if (t.dead) {
         return false;
+    }
+    if (kind != LUA_THREAD_YIELD_PTR) {
+        drop_wait(t); // a WaitFor under a pcall can't yield: it raised
     }
     if (t.suspended) {
         wake_ticks_[slot] = INT32_MAX;
@@ -694,6 +735,7 @@ void ThreadManager::requeue(i32 slot, i32 wake_tick) {
     old.coroutine = nullptr;
     old.lua_ref = -2;
     old.wrapper_ref = -2;
+    old.wait_ref = -2;
     old.dead = true;
     if (pending) {
         pending_wake_ticks_[idx] = INT32_MAX;
@@ -725,6 +767,7 @@ void ThreadManager::cleanup_dead_threads() {
     for (size_t i = 0; i < n; ++i) {
         ThreadEntry& t = threads_[i];
         if (!t.dead) continue;
+        drop_wait(t);
         if (t.wrapper_ref >= 0) {
             luaL_unref(L_, LUA_REGISTRYINDEX, t.wrapper_ref);
             t.wrapper_ref = -2;
