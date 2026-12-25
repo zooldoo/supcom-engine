@@ -228,6 +228,8 @@ bool retargetable(CommandType type) {
     case CommandType::Sacrifice:
     case CommandType::Teleport:
     case CommandType::Ferry:
+    case CommandType::WaitForFerry:
+    case CommandType::AssistMove:
     case CommandType::Dock: return true;
     default: return false;
     }
