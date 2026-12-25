@@ -183,6 +183,25 @@ f32 from(const Unit& u, f32 x, f32 z) {
     return std::hypot(u.position().x - x, u.position().z - z);
 }
 
+/// A sea 5 deep.
+void flood(SimState& sim) {
+    std::vector<osc::u16> bed(129 * 129, 0);
+    sim.set_terrain(std::make_unique<osc::map::Terrain>(
+        osc::map::Heightmap(128, 128, 1.0f / 128.0f, std::move(bed)), 5.0f, true));
+    sim.build_pathfinding_grid();
+}
+
+/// A sub under water with a weapon for these layers.
+Unit* submarine(SimState& sim, f32 x, f32 z, osc::u8 layers) {
+    Unit* u = attacker(sim, x, z, {{10.0f, layers}});
+    u->set_motion_type("RULEUMT_SurfacingSub");
+    u->set_elevation_target(-1.5f);
+    u->start_submerged();
+    u->set_position({x, 3.5f, z});
+    u->place_now();
+    return u;
+}
+
 // Layer caps, as layer_to_bit's: Land | Water | Seabed, and Air.
 constexpr osc::u8 kSurface = 0x01 | 0x02 | 0x04;
 constexpr osc::u8 kAir = 0x10;
@@ -799,5 +818,37 @@ TEST_CASE("Walking to its dead target's place, an attack asks for a target weapo
         draws = 0;
         tick(sim, *u);
         CHECK(draws == (destroyed ? 0 : 1));
+    }
+}
+
+TEST_CASE("A sub under water ordered to attack what its weapons can't hit surfaces, its order "
+          "kept, if it is to surface by itself, and otherwise gives the order up",
+          "[attack-reach][surface]") {
+    for (const bool auto_surface : {true, false}) {
+        for (const bool direct_fire : {false, true}) {
+            for (const bool can_hit : {false, true}) {
+                CAPTURE(auto_surface, direct_fire, can_hit);
+                LuaGuard g;
+                SimState sim(g.L, nullptr);
+                land(sim);
+                flood(sim);
+                Unit* u = submarine(sim, 20.0f, 64.0f, can_hit ? kAir : kSurface);
+                u->set_auto_surface_mode(auto_surface);
+                if (direct_fire) {
+                    u->add_category("DIRECTFIRE");
+                }
+                Unit* target = foe(sim, 70.0f, 64.0f);
+                target->set_layer("Air");
+                attack(*u, *target);
+                tick(sim, *u);
+                REQUIRE(u->layer() == "Sub");
+                CHECK(attacks(*u) == (can_hit || auto_surface));
+                CHECK(u->surfacing() == (!can_hit && auto_surface));
+                if (!can_hit && auto_surface) {
+                    tick_until([&] { tick(sim, *u); }, "it is at the surface", 100,
+                               [&] { return u->layer() == "Water"; });
+                }
+            }
+        }
     }
 }

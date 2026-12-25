@@ -1800,7 +1800,8 @@ TEST_CASE("A plain attack's unit with no weapon that can hit its target gives it
     // CUnitAttackTargetTask::TaskTick's first test (Steam 0x5FA0C9): with no
     // target weapon, a task whose byte +0x8D is clear ends -- the one
     // UNITCOMMAND_Attack makes (0x5F9220 passes 0) -- unless its unit is
-    // DIRECTFIRE, or a surfacing sub under water (AI.AutoSurfaceToAttack).
+    // DIRECTFIRE, or a surfacing sub under water (AI.AutoSurfaceToAttack)
+    // whose auto-surface mode is on.
     FormAttackWorld w;
     Unit* plain = w.tank(10.0f, 10.0f, 20.0f);
     Unit* direct = w.tank(10.0f, 14.0f, 20.0f);
@@ -1808,6 +1809,7 @@ TEST_CASE("A plain attack's unit with no weapon that can hit its target gives it
     Unit* sub = w.tank(10.0f, 18.0f, 20.0f);
     sub->set_motion_type("RULEUMT_SurfacingSub");
     sub->set_layer("Sub");
+    sub->set_auto_surface_mode(true);
     Unit* surfaced = w.tank(10.0f, 22.0f, 20.0f);
     surfaced->set_motion_type("RULEUMT_SurfacingSub");
     surfaced->set_layer("Water");

@@ -1280,6 +1280,11 @@ void Unit::walk_to_moved(UnitCommand& cmd, SimContext& ctx) {
 
 namespace {
 
+bool sub_under_water(const Unit& unit) {
+    return unit.motion_type_enum() == MotionType::SurfacingSub &&
+           unit.layer_enum() == UnitLayer::Sub;
+}
+
 /// An attack order its unit keeps with no weapon that can hit its target
 /// (CUnitAttackTargetTask::TaskTick's first test, which ends the task
 /// otherwise): a FormAttack's, whose task the dispatch makes with byte +0x8D
@@ -1289,9 +1294,7 @@ namespace {
 /// says otherwise; no retail or FAF blueprint does, so it is not read here.
 bool keeps_attack_without_weapon(const Unit& unit, const UnitCommand& cmd) {
     static const CategoryName kDirectFire{"DIRECTFIRE"};
-    return cmd.form_attack || unit.has_category(kDirectFire) ||
-           (unit.motion_type_enum() == MotionType::SurfacingSub &&
-            unit.layer_enum() == UnitLayer::Sub);
+    return cmd.form_attack || unit.has_category(kDirectFire) || sub_under_water(unit);
 }
 
 /// Moho's CAiTarget::GetTargetPosGun.
@@ -1382,7 +1385,25 @@ OrderStep Unit::order_attack(UnitCommand& cmd, SimContext& ctx) {
         // Preparing, then Waiting, Update's first look on the ground and Processing (or an
         // immobile unit's Complete), each returning 0
         cmd.prepared = true;
-        target_weapon(*this, *target, ctx.sim, rng);
+        // Waiting (CUnitAttackTargetTask.cpp:1129): a sub that can't hit its target from under
+        // water surfaces, or gives the order up
+        if (!target_weapon(*this, *target, ctx.sim, rng) && sub_under_water(*this)) {
+            if (!auto_surface_mode()) {
+                release_navigator();
+                command_queue_.pop_front();
+                return OrderStep::Next;
+            }
+            if (!surfacing()) {
+                const u32 order = cmd.command_id;
+                start_surfacing(ctx.L);
+                if (order_step_ended()) {
+                    return OrderStep::Gone;
+                }
+                if (is_dying() || !still_heads(cmd, order)) {
+                    return OrderStep::Hold;
+                }
+            }
+        }
         cmd.target_pos = attack_aim(*target, cmd.target_point);
         ask_past_waiting(*this, *target, ctx.sim, rng);
     }
