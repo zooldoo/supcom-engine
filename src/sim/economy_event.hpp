@@ -58,6 +58,7 @@ public:
     /// Registry ref to the script's handle table (LUA_NOREF if none): the
     /// handle's _c_object is nulled before the registry frees a finished
     /// event, since scripts RemoveEconomyEvent() it after WaitFor returns.
+    /// Moho keeps a finished event until then: _c_finished marks its handle.
     int lua_table_ref() const { return lua_table_ref_; }
     void set_lua_table_ref(int ref) { lua_table_ref_ = ref; }
 private:
@@ -95,6 +96,13 @@ public:
     }
 
     size_t count() const { return events_.size(); }
+
+    /// Whether `object`, a handle's _c_object, is one of these events.
+    bool holds(const void* object) const {
+        return std::any_of(events_.begin(), events_.end(), [&](const auto& e) {
+            return static_cast<const Waitable*>(e.get()) == object;
+        });
+    }
 
     /// Visit every event there was when the pass began. `fn` may run a
     /// script that makes events (a progress callback): they are appended,
