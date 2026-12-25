@@ -2176,39 +2176,97 @@ static sim::Vector3 lua_position(lua_State* L, int idx) {
     return v;
 }
 
-// DamageArea(instigator, location, radius, amount, damageType, damageFriendly, damageSelf)
+/// A location as Moho's SCR_FromLuaCopy<Vector3f> reads it, its errors LuaPlus's.
+static sim::Vector3 arg_location(lua_State* L, int idx) {
+    f32 at[3];
+    if (lua_read_vec3(L, idx, at)) {
+        return {at[0], at[1], at[2]};
+    }
+    if (!lua_istable(L, idx)) {
+        luaL_error(L, "attempt to index a %s value", lua_typename(L, lua_type(L, idx)));
+    }
+    for (int i = 0; i < 3; ++i) {
+        lua_rawgeti(L, idx, i + 1);
+        if (lua_type(L, -1) != LUA_TNUMBER) {
+            luaL_error(L, "attempt to get as number a %s value", lua_typename(L, lua_type(L, -1)));
+        }
+        at[i] = static_cast<f32>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+    }
+    return {at[0], at[1], at[2]};
+}
+
+/// What DamageArea and DamageRing take alike: the instigator, the location, numbers of which the
+/// last is the amount, the damage type at `type_idx`, damageFriendly and [damageSelf].
+static Blast read_blast(lua_State* L, const char* help, int type_idx) {
+    const int args = lua_gettop(L);
+    const int most = type_idx + 2;
+    if (args < most - 1 || args > most) {
+        arg_range_error(L, help, most - 1, most, args);
+    }
+    if (!lua_isnil(L, 1) && !(lua_istable(L, 1) && is_object_handle(L, 1))) {
+        luaL_error(L, "Expected a game object. (Did you call with '.' instead of ':'?)");
+    }
+    Blast blast;
+    blast.at = arg_location(L, 2);
+    for (int i = 3; i < type_idx; ++i) {
+        if (lua_type(L, i) != LUA_TNUMBER) {
+            arg_type_error(L, i, "number");
+        }
+    }
+    blast.amount = static_cast<f32>(lua_tonumber(L, type_idx - 1));
+    if (!lua_tostring(L, type_idx)) {
+        arg_type_error(L, type_idx, "string");
+    }
+    blast.type_idx = type_idx;
+    blast.friendly = arg_boolean(L, type_idx + 1);
+    blast.self = args == most && arg_boolean(L, most);
+    if (blast.amount == 0) {
+        luaL_error(L, "0 damage specified.");
+    }
+    return blast;
+}
+
 static int l_DamageArea(lua_State* L) {
     auto* sim = get_sim(L);
     if (!sim) return 0;
-    lua_settop(L, 7);
-    Blast blast;
-    blast.at = lua_position(L, 2);
+    Blast blast = read_blast(
+        L, "DamageArea(instigator,location,radius,amount,damageType,damageFriendly,[damageSelf])",
+        5);
     blast.outer = static_cast<f32>(lua_tonumber(L, 3));
-    blast.amount = static_cast<f32>(lua_tonumber(L, 4));
-    blast.type_idx = 5;
-    blast.friendly = lua_toboolean(L, 6) != 0;
-    blast.self = lua_toboolean(L, 7) != 0;
-    if (blast.amount <= 0 || blast.outer <= 0) return 0;
+    if (blast.outer == 0) {
+        return luaL_error(L, "0 radius specified.");
+    }
+    if (blast.amount < 0) {
+        return 0; // nothing for a shield to absorb, and no target is dealt it (Moho's SIM_DoDamage)
+    }
     deal_blast(L, *sim, blast);
     return 0;
 }
 
-// DamageRing(instigator, location, innerRadius, outerRadius, amount, damageType,
-//            damageFriendly, damageSelf): DamageArea sparing the inner circle.
+/// DamageArea sparing the inner circle.
 static int l_DamageRing(lua_State* L) {
     auto* sim = get_sim(L);
     if (!sim) return 0;
-    lua_settop(L, 8);
-    Blast blast;
-    blast.at = lua_position(L, 2);
+    Blast blast = read_blast(L,
+                             "DamageRing(instigator,location,minRadius,maxRadius,amount,"
+                             "damageType,damageFriendly,[damageSelf])",
+                             6);
     blast.inner = static_cast<f32>(lua_tonumber(L, 3));
     blast.outer = static_cast<f32>(lua_tonumber(L, 4));
-    blast.amount = static_cast<f32>(lua_tonumber(L, 5));
-    blast.type_idx = 6;
-    blast.friendly = lua_toboolean(L, 7) != 0;
-    blast.self = lua_toboolean(L, 8) != 0;
     blast.ring = true;
-    if (blast.amount <= 0 || blast.outer <= 0) return 0;
+    if (blast.inner == 0) {
+        return luaL_error(L, "0 min radius specified.");
+    }
+    if (blast.outer == 0) {
+        return luaL_error(L, "0 max radius specified.");
+    }
+    if (blast.inner >= blast.outer) {
+        return luaL_error(L, "Max radius must be greater than min radius.");
+    }
+    if (blast.amount < 0) {
+        return 0;
+    }
     deal_blast(L, *sim, blast);
     return 0;
 }
