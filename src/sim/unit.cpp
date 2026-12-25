@@ -7261,28 +7261,7 @@ void Unit::abandon_silo_build() {
     silo_->silo_build.laid = 0.0f;
 }
 
-void Unit::stop_silo_build() {
-    if (!silo_) {
-        return;
-    }
-    SiloBuild& b = silo_->silo_build;
-    if (b.stage == SiloStage::Prepare || b.stage == SiloStage::Active) {
-        set_silo_upkeep({});
-    }
-    set_unit_state("SiloBuildingAmmo", false);
-    if (!is_building() && !enhancing_) {
-        work_progress_ = 0;
-    }
-    b.stage = SiloStage::Idle;
-    silo_->silo_orders.clear();
-    b.laid = 0.0f;
-}
-
-void Unit::run_stop(lua_State* L) {
-    stop_attacker(L);
-    if (order_step_ended() || dying_) {
-        return;
-    }
+void Unit::stop_silo_build(lua_State* L) {
     if (std::none_of(weapons_.begin(), weapons_.end(),
                      [](const auto& w) { return w->counted_projectile; })) {
         return;
@@ -7293,8 +7272,30 @@ void Unit::run_stop(lua_State* L) {
         if (order_step_ended()) {
             return;
         }
+        repeat_queue_ = true;
     }
-    stop_silo_build();
+    if (!is_building() && !enhancing_) {
+        work_progress_ = 0;
+    }
+    if (!silo_) {
+        return;
+    }
+    SiloBuild& b = silo_->silo_build;
+    if (b.stage == SiloStage::Prepare || b.stage == SiloStage::Active) {
+        set_silo_upkeep({});
+    }
+    set_unit_state("SiloBuildingAmmo", false);
+    b.stage = SiloStage::Idle;
+    silo_->silo_orders.clear();
+    b.laid = 0.0f;
+}
+
+void Unit::run_stop(lua_State* L) {
+    stop_attacker(L);
+    if (order_step_ended() || dying_) {
+        return;
+    }
+    stop_silo_build(L);
 }
 
 void Unit::set_silo_blocks(i32 blocks) {

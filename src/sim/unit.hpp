@@ -1606,12 +1606,12 @@ public:
     i32 silo_max_storage(bool nuke) const;
     /// Moho's SiloTick; `billed`: its army pays for each segment.
     void update_silo(lua_State* L, bool billed);
-    /// StopSiloBuild: the missile under way is abandoned and the builds
-    /// ordered are dropped.
-    void stop_silo_build();
+    /// Moho's SiloStopBuild (StopSiloBuild, a Stop order): the missile under
+    /// way is abandoned and the builds ordered are dropped; auto mode, if on,
+    /// goes off and leaves the repeat flag set.
+    void stop_silo_build(lua_State* L);
     /// What a Stop order does as it reaches the head (faf-re
-    /// IAiCommandDispatchImpl::Stop): the attacker stops, then a silo's auto
-    /// mode goes off and its missile under way is dropped, with the builds ordered.
+    /// IAiCommandDispatchImpl::Stop): the attacker stops, then its silo.
     void run_stop(lua_State* L);
     /// Moho's CAiAttackerImpl::Stop, SetDesiredTarget with no target: every
     /// weapon drops its target, its script told, and looks again two ticks on
