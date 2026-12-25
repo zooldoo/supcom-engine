@@ -2801,7 +2801,6 @@ OrderStep Unit::order_repair_construction(UnitCommand& cmd, f64 dt, SimContext& 
         sc.build_time = costs.time;
         sc.build_cost_mass = costs.mass;
         sc.build_cost_energy = costs.energy;
-        work_progress_ = target.fraction_complete();
         build_progress_seen_ = 0.0f;
         {
             auto& ec = economy();
