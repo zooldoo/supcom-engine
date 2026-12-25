@@ -438,3 +438,35 @@ TEST_CASE("The entities' Kill is a unit's or a prop's own on one", "[kill]") {
     REQUIRE(w.run("heard = {} moho.entity_methods.Kill(p)"));
     CHECK(w.run("assert(heard_as_text() == 'p killed', heard_as_text())"));
 }
+
+TEST_CASE("GetParent answers what an entity is attached to, its transport for a carried unit, else "
+          "itself",
+          "[attach][transport]") {
+    DeathWorld w;
+    REQUIRE(w.run("u = make('pgen', 1, 'u') t = make('lift', 1, 't') a = make('tank', 1, 'a')"));
+    osc::sim::Unit& lift = *w.unit("t");
+    lift.set_transport_capacity(4);
+    w.shot("shot", 1, false);
+    CHECK(w.run("assert(a:GetParent() == a and shot:GetParent() == shot)"));
+
+    SECTION("a unit a script attached, as a factory does the unit it builds") {
+        REQUIRE(w.run("a:AttachBoneTo(-2, u, 0)"));
+        CHECK(w.run("assert(a:GetParent() == u and u:GetParent() == u)"));
+        REQUIRE(w.run("u:Destroy()"));
+        CHECK(w.run("assert(a:GetParent() == u)"));
+        REQUIRE(w.run("a:DetachFrom()"));
+        CHECK(w.run("assert(a:GetParent() == a)"));
+    }
+    SECTION("a carried unit") {
+        w.unit("a")->attach_to_transport(&lift, w.sim.entity_registry(), w.state.raw());
+        CHECK(w.run("assert(a:GetParent() == t and t:GetParent() == t)"));
+    }
+    SECTION("a projectile") {
+        REQUIRE(w.run("shot:AttachTo(u, -1)"));
+        CHECK(w.run("assert(shot:GetParent() == u)"));
+    }
+    SECTION("it takes itself alone") {
+        CHECK(w.run("local ok, err = pcall(a.GetParent, a, 1)"
+                    " assert(not ok and string.find(err, 'expected 1 args, but got 2', 1, true))"));
+    }
+}
