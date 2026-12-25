@@ -1053,6 +1053,7 @@ public:
     // Layer change with Lua OnLayerChange(new, old) callback
     void set_layer_with_callback(const std::string& new_layer, lua_State* L);
     void call_on_layer_change(lua_State* L, const std::string& old_layer);
+    void run_on_layer_change(lua_State* L, const char* new_layer, const char* old_layer);
 
     /// Moho's horizontal motion states, raised to scripts as
     /// self:OnMotionHorzEventChange(new, old) when they change.
@@ -3336,6 +3337,13 @@ private:
     /// HandleDivingAndSurfacing), and a sub held at its depth; then a unit on the
     /// water leans into its dive (SnapToWater).
     void tick_dive(const map::Terrain* terrain, lua_State* L, bool moved, bool normalize);
+    /// The water's level at (x, z), raised by the deck it is on.
+    f32 water_level_under(const map::Terrain& terrain, f32 x, f32 z) const;
+    /// The tick's lookup found no deck where the last one's still stands.
+    bool left_raised_platform() const;
+    /// Moho's CUnitMotion::SnapToWater; steps its rock and its lean.
+    GroundStance snap_to_water(const map::Terrain& terrain, f32 x, f32 z, const Quaternion& facing,
+                               f32 diving_speed);
     /// An idle aircraft's landing (Moho's CUnitMotion landing phase):
     /// AutoLandTime after its orders ran out, near where it is, it finds a
     /// place (PrepareMove), reserves it and comes down onto it. True if it
@@ -3636,6 +3644,7 @@ private:
         std::vector<f32> raised_platforms;
         std::vector<EntityId> raised_platform_candidates;
         EntityId raised_platform_id{};
+        EntityId last_raised_platform_id{}; // before the tick's lookup
         TransportLayout transport_layout;
         std::vector<UnitCommand> rally_orders;
         std::string build_order;
