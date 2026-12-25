@@ -8,6 +8,17 @@
 
 namespace osc::map {
 
+void rescale_heights(std::vector<u16>& words, f32 scale) {
+    if (scale == kHeightWordScale) {
+        return;
+    }
+    const f32 factor = scale * 128.0f;
+    for (u16& word : words) {
+        const f32 value = static_cast<f32>(word) * factor;
+        word = value > 0.0f ? static_cast<u16>(std::min(value, 65535.0f)) : u16{0};
+    }
+}
+
 Heightmap::Heightmap(u32 map_width, u32 map_height, f32 scale,
                      std::vector<u16> raw_data)
     : grid_width_(map_width + 1),

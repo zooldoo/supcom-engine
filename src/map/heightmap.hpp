@@ -8,6 +8,13 @@
 
 namespace osc::map {
 
+/// A height word's world height in the original's terrain (CHeightField).
+inline constexpr f32 kHeightWordScale = 1.0f / 128.0f;
+
+/// Bring a map file's height words from its scale to kHeightWordScale, as Moho's
+/// CHeightField::Rescale does at load.
+void rescale_heights(std::vector<u16>& words, f32 scale);
+
 /// Stores a heightmap grid and provides bilinear-interpolated height queries.
 /// Grid dimensions are (map_width + 1) x (map_height + 1).
 /// World coordinates (0..map_width, 0..map_height) map directly to grid coordinates.

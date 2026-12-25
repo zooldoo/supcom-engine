@@ -483,3 +483,17 @@ TEST_CASE("Published terrain changes remain independent until the next settled c
     CHECK(published.flattenings().empty());
     CHECK(published.flattenings_resets() == source->flattenings_resets());
 }
+
+TEST_CASE("A map's height words are brought to 1/128 of a unit", "[terrain]") {
+    using Words = std::vector<osc::u16>;
+    const auto rescaled = [](Words words, f32 scale) {
+        osc::map::rescale_heights(words, scale);
+        return words;
+    };
+    const Words words{0, 1, 3, 100, 32767, 32768, 65535};
+    CHECK(rescaled(words, 1.0f / 128.0f) == words);
+    CHECK(rescaled(words, 1.0f / 64.0f) == Words{0, 2, 6, 200, 65534, 65535, 65535});
+    CHECK(rescaled(words, 1.0f) == Words{0, 128, 384, 12800, 65535, 65535, 65535});
+    CHECK(rescaled(words, 1.0f / 256.0f) == Words{0, 0, 1, 50, 16383, 16384, 32767});
+    CHECK(rescaled(words, -1.0f) == Words(words.size(), 0));
+}

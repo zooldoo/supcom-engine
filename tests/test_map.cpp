@@ -3,9 +3,16 @@
 #include <catch2/generators/catch_generators_range.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include "lua/lua_state.hpp"
+#include "lua/moho_bindings.hpp"
+#include "lua/scenario_loader.hpp"
+#include "lua/sim_bindings.hpp"
 #include "map/heightmap.hpp"
 #include "map/scmap_parser.hpp"
 #include "map/terrain.hpp"
+#include "sim/sim_state.hpp"
+#include "support/memory_mount.hpp"
+#include "vfs/virtual_file_system.hpp"
 
 #include <array>
 #include <bit>
@@ -13,6 +20,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -1072,4 +1080,42 @@ TEST_CASE("Terrain without water", "[map]") {
     CHECK(terrain.has_water() == false);
     CHECK_THAT(terrain.get_terrain_height(1, 1), WithinAbs(20.0, 0.01));
     CHECK_THAT(terrain.get_surface_height(1, 1), WithinAbs(20.0, 0.01));
+}
+
+namespace {
+/// A sim with the map of .scmap `bytes` loaded.
+struct LoadedMap {
+    lua::LuaState state;
+    vfs::VirtualFileSystem files;
+    sim::SimState sim{state.raw(), nullptr};
+
+    explicit LoadedMap(const std::vector<u8>& bytes) {
+        lua::register_moho_bindings(state, sim);
+        lua::register_sim_bindings(state, sim);
+        auto mount = std::make_unique<test::MemoryMount>();
+        mount->add("/maps/m/m_scenario.lua",
+                   "ScenarioInfo = {name = 'm', type = 'skirmish', size = {2, 2},"
+                   " map = '/maps/m/m.scmap'}");
+        mount->add("/maps/m/m.scmap", std::vector<char>(bytes.begin(), bytes.end()));
+        files.mount("/", std::move(mount));
+        const auto loaded =
+            lua::ScenarioLoader().load_scenario(state, files, "/maps/m/m_scenario.lua", sim);
+        INFO((loaded.ok() ? std::string() : loaded.error().message));
+        REQUIRE(loaded.ok());
+        REQUIRE(sim.terrain());
+    }
+};
+} // namespace
+
+TEST_CASE("A loaded map's ground is kept and flattened at 1/128 of a unit", "[map]") {
+    const f32 scale = GENERATE(1.0f / 128.0f, 1.0f / 64.0f, 1.0f / 200.0f);
+    CAPTURE(scale);
+    LoadedMap m(build_test_scmap(2, 2, scale, std::vector<u16>(9, 1001)));
+    const Heightmap& ground = m.sim.terrain()->heightmap();
+    CHECK(ground.scale() == 1.0f / 128.0f);
+    // 1001 / 200 is 640.64 / 128
+    const f32 words = scale == 1.0f / 128.0f ? 1001.0f : scale == 1.0f / 64.0f ? 2002.0f : 640.0f;
+    CHECK(ground.get_height_at_grid(2, 2) == words / 128.0f);
+    REQUIRE(m.state.do_string("FlattenMapRect(0, 0, 1, 1, 385.5 / 128)").ok());
+    CHECK(ground.get_height_at_grid(1, 1) == 385.0f / 128.0f);
 }

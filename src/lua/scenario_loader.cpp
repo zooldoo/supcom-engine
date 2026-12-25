@@ -277,9 +277,9 @@ Result<ScenarioMetadata> ScenarioLoader::load_scenario(LuaState& state,
                  scmap.has_water ? scmap.water_elevation : 0.0f);
 
     // Step 4: Build Terrain and install into SimState
-    map::Heightmap heightmap(scmap.map_width, scmap.map_height,
-                              scmap.height_scale,
-                              std::move(scmap.heightmap));
+    map::rescale_heights(scmap.heightmap, scmap.height_scale);
+    map::Heightmap heightmap(scmap.map_width, scmap.map_height, map::kHeightWordScale,
+                             std::move(scmap.heightmap));
 
     f32 water_elev = scmap.has_water ? scmap.water_elevation : 0.0f;
     auto terrain = std::make_unique<map::Terrain>(
