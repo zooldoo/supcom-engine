@@ -358,7 +358,7 @@ Scene crowd_scene(FitWatch& fits) {
         "crowd",
         900,
         150,
-        0x57b003f9u,
+        0x820c6092u,
         [](Game& g) {
             make_crowd(g);
             order_crowd(g, 0);
@@ -484,7 +484,7 @@ Scene stun_scene(StunWatch& watch) {
         "stun",
         600,
         kStunBeat + 10,
-        0x9b8c5663u,
+        0xdebf61f7u,
         [](Game& g) {
             for (size_t c = 0; c < 2; ++c) {
                 for (size_t i = 0; i < kRow; ++i) {

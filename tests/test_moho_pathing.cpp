@@ -1310,6 +1310,107 @@ TEST_CASE("With Moho pathing a tank given a new move brakes at its new path's fi
     CHECK(nav.through_target() == !continued);
 }
 
+namespace {
+
+/// A tank steering at a waypoint in its goal (a short move), or short of it (a long one's first
+/// target past its own cell).
+Unit& steering_tank(World& w, bool in_goal) {
+    Unit& tank = *w.make("tank", 20.5f, 30.5f);
+    World::move(tank, in_goal ? 24.5f : 90.5f, 30.5f);
+    const osc::sim::Navigator& nav = tank.navigator();
+    tick_until([&] { w.sim.tick(); }, "the tank steers past its own cell", 20,
+               [&] { return nav.waypoint() && nav.waypoint()->x > 22.0f; });
+    REQUIRE((nav.waypoint()->x == nav.goal_pos(tank).x) == in_goal);
+    return tank;
+}
+
+} // namespace
+
+TEST_CASE("With Moho pathing speed through the goal counts at once for a waypoint handed in the "
+          "goal, also while its navigator thinks over it after a new goal; for one short of it, "
+          "never",
+          "[moho_pathing]") {
+    const bool in_goal = GENERATE(true, false);
+    const bool thinking = GENERATE(false, true);
+    INFO("in the goal " << in_goal << ", thinking " << thinking);
+    World w(true);
+    Unit* tank = nullptr;
+    if (!thinking) {
+        tank = &steering_tank(w, in_goal);
+    } else {
+        if (in_goal) {
+            tank = &steering_tank(w, true);
+            tick_until([&] { w.sim.tick(); }, "the tank is on its goal's cell, still moving", 60,
+                       [&] { return tank->position().x > 24.05f; });
+        } else {
+            tank = w.make("tank", 20.5f, 30.5f);
+            World::move(*tank, 90.5f, 30.5f);
+            tick_until([&] { w.sim.tick(); }, "the tank steers at its own cell", 5,
+                       [&] { return tank->navigator().waypoint() != nullptr; });
+        }
+        REQUIRE(tank->navigator().busy());
+        const osc::sim::Vector3 old = *tank->navigator().waypoint();
+        tank->set_path_goal({20.5f, 10.0f, 90.5f}, w.sim.sim_context(), false, nullptr, true);
+        tank->navigator().navigate(*tank);
+        REQUIRE(tank->navigator().goal_pos(*tank).z == 90.5f);
+        REQUIRE(tank->navigator().waypoint()->x == old.x);
+        REQUIRE(tank->navigator().waypoint()->z == old.z);
+    }
+    osc::sim::Navigator& nav = tank->navigator();
+    const bool along_path = !in_goal && !thinking; // its second waypoint, no node ahead
+    CHECK(nav.through_target() == along_path);
+    nav.set_speed_through_goal(true);
+    CHECK(nav.through_target() == (in_goal || along_path));
+    nav.set_speed_through_goal(false);
+    CHECK(nav.through_target() == along_path);
+}
+
+TEST_CASE("With Moho pathing a navigator gone idle still drives through or not as its last "
+          "waypoint had it, till a new goal's first waypoint, also over a save and load",
+          "[moho_pathing]") {
+    const bool in_goal = GENERATE(true, false);
+    INFO("in the goal " << in_goal);
+    World a(true);
+    Unit& tank = steering_tank(a, in_goal);
+    osc::sim::Navigator& nav = tank.navigator();
+    if (in_goal) {
+        nav.set_speed_through_goal(true);
+    } else {
+        tick_until([&] { a.sim.tick(); }, "the tank drives through its target", 100,
+                   [&] { return nav.through_target(); });
+    }
+    REQUIRE(nav.through_target());
+    tank.clear_commands();
+    nav.abort_move();
+    REQUIRE_FALSE(nav.busy());
+    CHECK(nav.through_target() == !in_goal); // clearing its orders took back speed through
+
+    a.sim.set_recording(true);
+    a.sim.tick();
+    const osc::sim::SavedGame save = osc::sim::save_game(a.sim, "speed through");
+    REQUIRE_FALSE(save.snapshot.empty());
+    World b(true);
+    b.make("tank", 20.5f, 30.5f);
+    const std::string err = osc::sim::load_snapshot(b.sim, save.snapshot);
+    INFO(err);
+    REQUIRE(err.empty());
+    auto* loaded = static_cast<Unit*>(b.sim.entity_registry().find(tank.entity_id()));
+    REQUIRE(loaded);
+    for (osc::sim::Navigator* n : {&nav, &loaded->navigator()}) {
+        n->set_speed_through_goal(false);
+        CHECK(n->through_target() == !in_goal);
+        n->set_speed_through_goal(true);
+        CHECK(n->through_target());
+    }
+
+    tank.set_path_goal({90.5f, 10.0f, 90.5f}, a.sim.sim_context(), false, nullptr, true);
+    nav.set_speed_through_goal(true);
+    CHECK(nav.through_target());
+    nav.navigate(tank);
+    REQUIRE(nav.waypoint());
+    CHECK_FALSE(nav.through_target());
+}
+
 TEST_CASE("A move whose navigator aborts ends as Moho's move task hears AINAVEVENT_Aborted",
           "[pathing]") {
     const bool moho = GENERATE(false, true);

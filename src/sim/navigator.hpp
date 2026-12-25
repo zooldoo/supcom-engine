@@ -138,7 +138,7 @@ public:
     }
 
     bool speed_through_goal() const { return speed_through_goal_; }
-    /// Moho's CAiSteeringImpl::CalcAtTopSpeed1: a target in the goal takes it at once.
+    /// Moho's CAiSteeringImpl::CalcAtTopSpeed1: a waypoint handed in the goal takes it at once.
     void set_speed_through_goal(bool b);
 
     /// `owner`: the unit it moves, whose starts and stops the sim hears of.
@@ -205,8 +205,10 @@ public:
         steer_dest_ = to;
         steer_dest_set_ = true;
     }
-    /// The target outside the goal is driven through (IAiSteering::GetVal's PT_1).
-    bool through_target() const { return through_target_; }
+    /// Its waypoint is driven through, not braked at (CAiSteeringImpl::GetVal).
+    bool through_target() const {
+        return waypoint_in_goal_ ? speed_through_goal_ : speed_through_path_;
+    }
     /// UpdatePath: a new spline toward `to`; `carry_on` from the last one's continuation.
     void spline_generate(const Unit& unit, const Vector3& to, path::PathType type, bool carry_on);
     /// Thread-safe read-only spline generation into a caller-owned `path::Spline`
@@ -291,6 +293,9 @@ private:
     /// Moho's spline drive: generate toward its waypoint as its steering does,
     /// and stand the unit on the spline's next node (CUnitMotion::CalcMoveCommon).
     void drive_spline(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* terrain);
+    /// CAiNavigatorLand::Execute's UseTopSpeed and CalcAtTopSpeed2, as it hands the steering
+    /// moho_waypoint_cell_; `first`: since its goal was set.
+    void set_waypoint_speed(bool first);
     /// Drop the Moho path, if any.
     void reset_moho(bool keep_spline = false);
     /// The goal by the grid pathfinder (set_goal's own way, and Moho
@@ -335,10 +340,12 @@ private:
     bool motion_node_stops_ = false;
     bool drove_moho_ = false;
     bool steer_paused_ = false;   ///< mPausedForStateTransition
-    bool through_target_ = false; ///< Moho's IAiSteering::UseTopSpeed
+    bool waypoint_in_goal_ = false;   ///< mForceTopSpeed: its goal's cells when it was handed
+    bool speed_through_path_ = false; ///< mTopSpeedFromCalc2
+    bool through_target_ = false;     ///< the motion's copy (mAlwaysUseTopSpeed)
     bool moho_amphibious_ = false;
     bool moho_square_set_ = false;
-    bool speed_through_goal_ = false;
+    bool speed_through_goal_ = false; ///< mTopSpeedFromCalc1
     bool air_hold_set_ = false;
     bool sidestep_ = false;         ///< a sidestep point is on the path
     bool backup_ = false;           ///< reversing tail first to a goal close behind (doBackup)
