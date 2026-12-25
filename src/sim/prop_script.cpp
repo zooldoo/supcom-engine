@@ -212,8 +212,11 @@ void create_prop_object(lua_State* L, SimState& sim, Prop& prop, bool push) {
 
 Prop* spawn_prop(lua_State* L, SimState& sim, const std::string& bp_id, const Vector3& position,
                  const Quaternion& orientation, bool push) {
+    // Moho's PROP_Create normalises the id (STR_NormalizeFilenameLowerSlash).
+    std::string id_path = lowercase(bp_id);
+    std::replace(id_path.begin(), id_path.end(), '\\', '/');
     auto made = std::make_unique<Prop>();
-    made->set_blueprint_id(bp_id);
+    made->set_blueprint_id(std::move(id_path));
     made->set_position(position);
     made->set_orientation(orientation);
     made->set_fraction_complete(1.0f);
