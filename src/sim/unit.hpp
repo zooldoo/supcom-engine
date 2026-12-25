@@ -1418,10 +1418,6 @@ public:
     void begin_reclaim(EntityId target_id, lua_State* L, EntityRegistry& registry);
     void stop_reclaiming(lua_State* L = nullptr, EntityRegistry* registry = nullptr);
     bool progress_reclaim(bool held, ArmyBrain* army, EntityRegistry& registry, lua_State* L);
-    /// A guard's help with its guarded unit's reclaim. A unit it wears down
-    /// is its focus each tick it does (OnAssignedFocusEntity, through `L`).
-    bool progress_reclaim_assist(bool held, ArmyBrain* army, EntityRegistry& registry,
-                                 lua_State* L);
     /// Moho's CUnitReclaimTask Processing state: the time and the tick's take
     /// from the reclaimer's GetReclaimCosts(target). False, the target told
     /// OnReclaimed, when the call fails or a cost is negative.
@@ -3241,8 +3237,9 @@ private:
     /// Moho's CUnitGuardTask::GetBestEnemy and SetEnemy.
     std::optional<OrderStep> guard_look(UnitCommand& cmd, const Unit* guarded, const Vector3& ref,
                                         SimContext& ctx);
-    std::optional<OrderStep> guard_runs(UnitCommand& cmd, Unit& ward, bool looked, bool help_ended,
-                                        SimContext& ctx);
+    /// Moho's CUnitGuardTask's Processing state, once it has looked for enemies: a build, a
+    /// reclaim, a repair or a capture handed out, or the guard's end.
+    std::optional<OrderStep> guard_runs(UnitCommand& cmd, Unit& ward, SimContext& ctx);
     /// Moho's CUnitGuardTask constructor's flag.
     bool guard_ward_unfinished(const UnitCommand& cmd, EntityRegistry& registry) const;
     /// Moho's CUnitGuardTask::ShouldAbortGuardForBuilderContext.
