@@ -184,6 +184,7 @@ struct UnitCommand {
     /// CUnitPatrolTask mTickCounter and mMoving). Runtime state.
     i32 patrol_runs = 0;
     bool patrol_moving = false;
+    /// While an attack on a unit runs: the last place kept for it, Moho's mTargetPosition.
     Vector3 target_pos;
     EntityId target_id{}; // entity ID for Attack/Guard
     /// The recon blip the order names, as Moho's CAiTarget keeps it; target_id is then its unit.

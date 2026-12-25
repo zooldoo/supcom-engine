@@ -3185,6 +3185,8 @@ private:
     OrderStep order_move(UnitCommand& cmd, SimContext& ctx);
     /// Close to the best weapon's range of the target, and stay on it.
     OrderStep order_attack(UnitCommand& cmd, SimContext& ctx);
+    /// An Attack whose target is dying or gone.
+    OrderStep order_attack_lost(UnitCommand& cmd, SimContext& ctx);
     /// An Attack with no target unit: at a point on the ground.
     OrderStep order_attack_ground(UnitCommand& cmd, SimContext& ctx);
     bool attack_completes(UnitCommand& cmd, bool taken, SimContext& ctx);

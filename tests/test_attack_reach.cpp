@@ -10,6 +10,7 @@
 #include "blueprints/footprint.hpp"
 #include "map/heightmap.hpp"
 #include "map/terrain.hpp"
+#include "sim/bone_data.hpp"
 #include "sim/manipulator.hpp"
 #include "sim/sim_state.hpp"
 #include "sim/unit.hpp"
@@ -141,6 +142,45 @@ std::string heard(lua_State* L) {
     std::string text = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
     lua_pop(L, 1);
     return text;
+}
+
+/// A fight a guard broke off for, on `target`: in its queue ahead of the guard.
+void guard_and_fight(Unit& u, const Unit& target) {
+    UnitCommand fight;
+    fight.type = CommandType::Attack;
+    fight.target_id = target.entity_id();
+    fight.target_pos = target.position();
+    fight.command_id = 5;
+    fight.from_guard = true;
+    u.push_command(fight, true);
+    UnitCommand guard;
+    guard.type = CommandType::Guard;
+    guard.target_pos = u.position();
+    guard.command_id = 5;
+    u.push_command(guard, false);
+}
+
+void then_move(Unit& u) {
+    UnitCommand move;
+    move.type = CommandType::Move;
+    move.target_pos = {20.0f, 7.8f, 100.0f};
+    u.push_command(move, false);
+}
+
+void lose(Unit& target, bool destroyed) {
+    if (destroyed) {
+        target.mark_destroyed();
+    } else {
+        target.begin_dying();
+    }
+}
+
+bool attacks(const Unit& u) {
+    return !u.command_queue().empty() && u.command_queue().front().type == CommandType::Attack;
+}
+
+f32 from(const Unit& u, f32 x, f32 z) {
+    return std::hypot(u.position().x - x, u.position().z - z);
 }
 
 // Layer caps, as layer_to_bit's: Land | Water | Seabed, and Air.
@@ -496,4 +536,268 @@ TEST_CASE("A structure's gun takes its attack's target out of reach at once, and
     tick_until([&] { tick(sim, *u); }, "the attack ends", 2,
                [&] { return u->command_queue().empty(); });
     CHECK(heard(g.L) == "got lost ");
+}
+
+TEST_CASE("An attack whose target dies goes on only as its unit's last command, a guard's fight "
+          "being none, and past the target's destruction only for a DIRECTFIRE unit",
+          "[attack-reach][lost]") {
+    for (const bool destroyed : {false, true}) {
+        for (const bool direct_fire : {false, true}) {
+            for (const bool fight : {false, true}) {
+                for (const bool more : {false, true}) {
+                    CAPTURE(destroyed, direct_fire, fight, more);
+                    LuaGuard g;
+                    SimState sim(g.L, nullptr);
+                    land(sim);
+                    Unit* u = attacker(sim, 20.0f, 64.0f, {{10.0f, kSurface}});
+                    if (direct_fire) {
+                        u->add_category("DIRECTFIRE");
+                    }
+                    Unit* target = foe(sim, 60.0f, 64.0f);
+                    if (fight) {
+                        guard_and_fight(*u, *target);
+                    } else {
+                        attack(*u, *target);
+                    }
+                    if (more) {
+                        then_move(*u);
+                    }
+                    for (int t = 0; t < 5; ++t) {
+                        tick(sim, *u);
+                    }
+                    REQUIRE(attacks(*u));
+                    lose(*target, destroyed);
+                    tick(sim, *u);
+                    const bool goes_on = !more && (!destroyed || direct_fire);
+                    REQUIRE(attacks(*u) == goes_on);
+                    if (goes_on) {
+                        tick_until([&] { tick(sim, *u); }, "the attack ends", 300,
+                                   [&] { return !attacks(*u); });
+                        CHECK(from(*u, 60.0f, 64.0f) < 10.0f);
+                        CHECK(from(*u, 60.0f, 64.0f) > 8.0f);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("An attack whose mobile target moved and then died ends in reach of where it was, not of "
+          "its wreck",
+          "[attack-reach][lost]") {
+    for (const bool destroyed : {false, true}) {
+        CAPTURE(destroyed);
+        LuaGuard g;
+        SimState sim(g.L, nullptr);
+        land(sim);
+        Unit* u = attacker(sim, 20.0f, 64.0f, {{10.0f, kSurface}});
+        u->add_category("DIRECTFIRE");
+        osc::blueprints::UnitFootprints footprints;
+        footprints.main.size_x = 1;
+        footprints.main.size_z = 1;
+        footprints.main.caps = osc::blueprints::occupancy::kLand;
+        u->set_footprints(footprints);
+        Unit* target = foe(sim, 60.0f, 64.0f);
+        target->add_category("MOBILE");
+        attack(*u, *target);
+        tick(sim, *u);
+        target->set_position({60.0f, 7.8f, 100.0f});
+        target->place_now();
+        tick(sim, *u);
+        target->begin_dying();
+        target->set_position({100.0f, 7.8f, 20.0f});
+        target->place_now();
+        if (destroyed) {
+            target->mark_destroyed();
+        }
+        tick(sim, *u);
+        REQUIRE(attacks(*u));
+        tick_until([&] { tick(sim, *u); }, "the attack ends", 600, [&] { return !attacks(*u); });
+        CHECK(from(*u, 60.0f, 100.0f) < 10.0f);
+        CHECK(from(*u, 60.0f, 100.0f) > 8.0f);
+    }
+}
+
+TEST_CASE("An attack keeps where its target is as it sets out, and anew once a MOBILE target is "
+          "more than 10 from there, 2 for an aircraft's",
+          "[attack-reach][lost]") {
+    for (const bool flies : {false, true}) {
+        for (const bool mobile : {false, true}) {
+            CAPTURE(flies, mobile);
+            LuaGuard g;
+            SimState sim(g.L, nullptr);
+            land(sim);
+            Unit* u = attacker(sim, 20.0f, 64.0f, {{10.0f, kSurface}});
+            osc::blueprints::UnitFootprints footprints;
+            footprints.main.size_x = 1;
+            footprints.main.size_z = 1;
+            footprints.main.caps = osc::blueprints::occupancy::kLand;
+            u->set_footprints(footprints);
+            if (flies) {
+                u->set_motion_type("RULEUMT_Air");
+                u->set_layer("Air");
+            }
+            Unit* target = foe(sim, 100.0f, 64.0f);
+            if (mobile) {
+                target->add_category("MOBILE");
+            }
+            attack(*u, *target);
+            tick(sim, *u);
+            const f32 off = flies ? 2.0f : 10.0f;
+            const auto kept_z = [&](f32 z) {
+                target->set_position({100.0f, 7.8f, z});
+                target->place_now();
+                tick(sim, *u);
+                REQUIRE(attacks(*u));
+                return u->command_queue().front().target_pos.z;
+            };
+            CHECK(kept_z(64.0f + off - 0.5f) == 64.0f);
+            CHECK(kept_z(64.0f + off + 0.5f) == (mobile ? 64.0f + off + 0.5f : 64.0f));
+        }
+    }
+}
+
+TEST_CASE("A dead target's place exactly at a weapon's MaxRadius is not in reach",
+          "[attack-reach][lost]") {
+    for (const bool at_radius : {true, false}) {
+        CAPTURE(at_radius);
+        LuaGuard g;
+        SimState sim(g.L, nullptr);
+        land(sim);
+        Unit* u = attacker(sim, 20.0f, 64.0f, {{10.0f, kSurface}});
+        Unit* target = foe(sim, at_radius ? 30.0f : 29.5f, 64.0f);
+        attack(*u, *target);
+        for (int t = 0; t < 3; ++t) {
+            tick(sim, *u);
+        }
+        REQUIRE(u->position().x == 20.0f);
+        target->begin_dying();
+        tick(sim, *u);
+        CHECK(attacks(*u) == at_radius);
+        tick_until([&] { tick(sim, *u); }, "the attack ends", 60, [&] { return !attacks(*u); });
+        CHECK((u->position().x > 20.0f) == at_radius);
+    }
+}
+
+TEST_CASE("Any weapon switched on has a dead target's place in reach, a ManualFire one too",
+          "[attack-reach][lost]") {
+    for (const bool enabled : {true, false}) {
+        CAPTURE(enabled);
+        LuaGuard g;
+        SimState sim(g.L, nullptr);
+        land(sim);
+        Unit* u = attacker(sim, 20.0f, 64.0f, {{10.0f, kSurface}, {50.0f, kSurface}});
+        u->weapons()[1]->manual_fire = true;
+        u->weapons()[1]->enabled = enabled;
+        Unit* target = foe(sim, 60.0f, 64.0f);
+        attack(*u, *target);
+        for (int t = 0; t < 3; ++t) {
+            tick(sim, *u);
+        }
+        REQUIRE(attacks(*u));
+        target->begin_dying();
+        tick(sim, *u);
+        CHECK(attacks(*u) != enabled);
+    }
+}
+
+TEST_CASE("Sent to a dead target's place, a unit goes to the cell its footprint takes there",
+          "[attack-reach][lost]") {
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    land(sim);
+    Unit* u = attacker(sim, 20.0f, 64.0f, {{10.0f, kSurface}});
+    u->weapons()[0]->enabled = false;
+    osc::blueprints::UnitFootprints footprints;
+    footprints.main.size_x = 2;
+    footprints.main.size_z = 1;
+    footprints.main.caps = osc::blueprints::occupancy::kLand;
+    u->set_footprints(footprints);
+    Unit* target = foe(sim, 40.3f, 64.3f);
+    attack(*u, *target);
+    tick(sim, *u);
+    target->begin_dying();
+    tick_until([&] { tick(sim, *u); }, "it is sent to the place", 200,
+               [&] {
+                   return u->navigator().busy() && u->navigator().goal().x == 40.0f &&
+                          u->navigator().goal().z == 64.5f;
+               });
+    CHECK(attacks(*u));
+}
+
+TEST_CASE("A FormAttack's unit walks on to its slot about a destroyed target's place",
+          "[attack-reach][lost]") {
+    for (const bool form_attack : {true, false}) {
+        CAPTURE(form_attack);
+        LuaGuard g;
+        SimState sim(g.L, nullptr);
+        land(sim);
+        Unit* u = attacker(sim, 20.0f, 64.0f, {{10.0f, kSurface}});
+        Unit* target = foe(sim, 60.0f, 64.0f);
+        UnitCommand c;
+        c.type = CommandType::Attack;
+        c.target_id = target->entity_id();
+        c.target_pos = target->position();
+        c.form_attack = form_attack;
+        c.has_slot = true;
+        c.slot_offset = {0.0f, 0.0f, 20.0f};
+        u->push_command(c, true);
+        for (int t = 0; t < 3; ++t) {
+            tick(sim, *u);
+        }
+        target->mark_destroyed();
+        tick(sim, *u);
+        REQUIRE(attacks(*u) == form_attack);
+        if (form_attack) {
+            tick_until([&] { tick(sim, *u); }, "the attack ends", 300,
+                       [&] { return !attacks(*u); });
+            CHECK(from(*u, 60.0f, 84.0f) < 10.0f);
+            CHECK(from(*u, 60.0f, 84.0f) > 8.0f);
+        }
+    }
+}
+
+TEST_CASE("Walking to its dead target's place, an attack asks for a target weapon once a tick: a "
+          "corpse on the seabed draws as a live target there, a destroyed one doesn't",
+          "[attack-reach][lost]") {
+    osc::sim::BoneData bones;
+    for (const f32 y : {0.0f, 3.0f, 8.0f}) {
+        osc::sim::BoneInfo b;
+        b.name = "b" + std::to_string(bones.bones.size());
+        b.parent_index = bones.bones.empty() ? -1 : 0;
+        b.local_position = {0.0f, y, 0.0f};
+        b.world_position = {0.0f, y, 0.0f};
+        bones.name_to_index[b.name] = static_cast<osc::i32>(bones.bones.size());
+        bones.bones.push_back(b);
+    }
+    bones.target_bones = {1, 2};
+    for (const bool destroyed : {false, true}) {
+        CAPTURE(destroyed);
+        LuaGuard g;
+        SimState sim(g.L, nullptr);
+        land(sim);
+        std::vector<osc::u16> bed(129 * 129, 0);
+        sim.set_terrain(std::make_unique<osc::map::Terrain>(
+            osc::map::Heightmap(128, 128, 1.0f / 128.0f, std::move(bed)), 5.0f, true));
+        Unit* u = attacker(sim, 10.0f, 10.0f, {{10.0f, kSurface}});
+        u->add_category("DIRECTFIRE");
+        u->weapons()[0]->above_water_targets_only = true;
+        Unit* target = foe(sim, 50.0f, 50.0f);
+        target->set_position({50.0f, 0.0f, 50.0f});
+        target->place_now();
+        target->set_bone_data(&bones);
+        target->set_layer("Seabed");
+        attack(*u, *target);
+        tick(sim, *u);
+        lose(*target, destroyed);
+        int draws = 0;
+        sim.entity_registry().sim_random().set_draw_hook(
+            +[](void* n, osc::u64) { ++*static_cast<int*>(n); }, &draws);
+        tick(sim, *u);
+        REQUIRE(attacks(*u));
+        CHECK(draws == (destroyed ? 0 : 1));
+        draws = 0;
+        tick(sim, *u);
+        CHECK(draws == (destroyed ? 0 : 1));
+    }
 }

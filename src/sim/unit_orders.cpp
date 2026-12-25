@@ -1294,6 +1294,20 @@ bool keeps_attack_without_weapon(const Unit& unit, const UnitCommand& cmd) {
             unit.layer_enum() == UnitLayer::Sub);
 }
 
+/// Moho's CAiTarget::GetTargetPosGun.
+Vector3 attack_aim(const Entity& target, i32 point) {
+    return target.is_unit() ? static_cast<const Unit&>(target).target_point(point)
+                            : target.position();
+}
+
+/// The asks of CUnitAttackTargetTask's first Update and Processing, after Waiting's.
+void ask_past_waiting(const Unit& unit, const Entity& target, const SimState* sim, SimRandom* rng) {
+    if (unit.is_mobile() && !unit.can_fly() && target_weapon(unit, target, sim, rng)) {
+        target_weapon(unit, target, sim, rng);
+    }
+    target_weapon(unit, target, sim, rng);
+}
+
 } // namespace
 
 OrderStep Unit::order_attack(UnitCommand& cmd, SimContext& ctx) {
@@ -1316,47 +1330,9 @@ OrderStep Unit::order_attack(UnitCommand& cmd, SimContext& ctx) {
         }
         return best_range * best_range;
     };
-    const auto go_to_place = [&](const Vector3& at) {
-        const f32 px = at.x - position().x;
-        const f32 pz = at.z - position().z;
-        if (px * px + pz * pz <= reach2()) {
-            release_navigator();
-            command_queue_.pop_front();
-            return OrderStep::Next;
-        }
-        if (!navigator_.is_moving() || navigator_.goal().x != at.x || navigator_.goal().z != at.z) {
-            set_path_goal(at, ctx);
-        }
-        nav_update();
-        return OrderStep::Hold;
-    };
-    // faf-re CUnitAttackTargetTask::TaskTick, CAiTarget::HasTarget: a dying unit is no target.
     const bool dead = target && target->is_unit() && static_cast<const Unit*>(target)->is_dying();
-    const bool gone = !target || target->destroyed();
-    // A blip is the target until it is gone, its unit dead or not (CAiTarget::NoTarget).
-    if (cmd.blip && (gone || dead)) {
-        const ReconBlip* blip = ctx.sim ? ctx.sim->find_blip(cmd.blip) : nullptr;
-        if (blip || command_queue_.size() < 2) {
-            if (cmd.engaged) {
-                end_attack_run(*this);
-                cmd.engaged = false;
-            }
-            if (blip) {
-                cmd.target_pos = blip->position;
-            }
-            return go_to_place(cmd.target_pos);
-        }
-    }
-    if (gone || (dead && command_queue_.size() >= 2)) {
-        if (cmd.engaged) end_attack_run(*this); // the run ends with its target
-        release_navigator();                    // and the chase
-        command_queue_.pop_front();
-        return OrderStep::Next;
-    }
-    if (cmd.blip) {
-        if (const ReconBlip* blip = ctx.sim ? ctx.sim->find_blip(cmd.blip) : nullptr) {
-            cmd.target_pos = blip->position;
-        }
+    if (!target || target->destroyed() || dead) {
+        return order_attack_lost(cmd, ctx);
     }
     // Check distance to target
     f32 dx = target->position().x - position().x;
@@ -1366,13 +1342,6 @@ OrderStep Unit::order_attack(UnitCommand& cmd, SimContext& ctx) {
     f32 range2 = 0.0f;
     if ((cmd.from_guard || cmd.from_patrol) && !cmd.leash_armed && !cmd.engaged) {
         range2 = reach2();
-    }
-    if (dead) {
-        if (cmd.engaged) {
-            end_attack_run(*this);
-            cmd.engaged = false;
-        }
-        return go_to_place(target->position());
     }
     // A guard's or patrol's fight goes only so far (Moho's acquire task,
     // CheckTargetGuardExempt): once the unit has come within reach of its
@@ -1414,10 +1383,8 @@ OrderStep Unit::order_attack(UnitCommand& cmd, SimContext& ctx) {
         // immobile unit's Complete), each returning 0
         cmd.prepared = true;
         target_weapon(*this, *target, ctx.sim, rng);
-        if (is_mobile() && !can_fly() && target_weapon(*this, *target, ctx.sim, rng)) {
-            target_weapon(*this, *target, ctx.sim, rng);
-        }
-        target_weapon(*this, *target, ctx.sim, rng);
+        cmd.target_pos = attack_aim(*target, cmd.target_point);
+        ask_past_waiting(*this, *target, ctx.sim, rng);
     }
     const bool in_reach =
         weapon && weapon->enabled &&
@@ -1479,6 +1446,7 @@ OrderStep Unit::order_attack(UnitCommand& cmd, SimContext& ctx) {
             cmd.backoff_wait = 9;
             return OrderStep::Hold;
         }
+        cmd.target_pos = attack_aim(*target, cmd.target_point);
         target_weapon(*this, *target, ctx.sim, rng);
     }
     // Processing's TargetIsWithinWeaponAttackRange
@@ -1590,12 +1558,28 @@ OrderStep Unit::order_attack(UnitCommand& cmd, SimContext& ctx) {
         }
         nav_update();
     };
+    // Moho's UpdatePos in Processing: on an idle navigator, or with a mobile target off its place
+    const auto keep_place = [&] {
+        static const CategoryName kMobile{"MOBILE"};
+        const Vector3 aim = target_aim();
+        const f32 ax = cmd.target_pos.x - aim.x;
+        const f32 ay = cmd.target_pos.y - aim.y;
+        const f32 az = cmd.target_pos.z - aim.z;
+        const bool moved = target->is_unit() &&
+                           static_cast<const Unit*>(target)->has_category(kMobile) &&
+                           std::sqrt(az * az + ay * ay + ax * ax) > (can_fly() ? 2.0f : 10.0f) &&
+                           !(ctx.sim && ctx.sim->footprint_fits_at(footprint(), aim.x, aim.z) == 0);
+        if (!navigator_.busy() || moved) {
+            cmd.target_pos = aim;
+        }
+    };
     if (!in_reach && is_mobile()) {
         cmd.facing_clock = 0;
         if (too_close()) {
             cmd.backoff_wait = 1;
             nav_update();
         } else {
+            keep_place();
             close_in(looked_again);
         }
     } else {
@@ -1622,6 +1606,7 @@ OrderStep Unit::order_attack(UnitCommand& cmd, SimContext& ctx) {
         };
         if (is_mobile() && !can_fly() && passed_over()) {
             cmd.facing_clock = 0;
+            cmd.target_pos = target_aim();
             close_in(true);
             return OrderStep::Hold;
         }
@@ -1633,6 +1618,85 @@ OrderStep Unit::order_attack(UnitCommand& cmd, SimContext& ctx) {
         }
     }
     return OrderStep::Hold; // Stay on this command
+}
+
+// CUnitAttackTargetTask::TaskTick with no target (CAiTarget::HasTarget, or its NoTarget for a blip,
+// the target till it is gone itself), its unit bound for mTargetPosition: cmd.target_pos.
+OrderStep Unit::order_attack_lost(UnitCommand& cmd, SimContext& ctx) {
+    auto& registry = ctx.registry;
+    if (cmd.engaged) {
+        end_attack_run(*this);
+        cmd.engaged = false;
+    }
+    const auto give_up = [&] {
+        release_navigator();
+        command_queue_.pop_front();
+        return OrderStep::Next;
+    };
+    const ReconBlip* const blip = cmd.blip && ctx.sim ? ctx.sim->find_blip(cmd.blip) : nullptr;
+    const Entity* target = registry.find(blip ? blip->source : cmd.target_id);
+    if (target && target->destroyed()) {
+        target = nullptr;
+    }
+    SimRandom* const rng = &registry.sim_random();
+    const Weapon* const weapon = target ? target_weapon(*this, *target, ctx.sim, rng) : nullptr;
+    // Moho's guard and patrol tasks hold their fights themselves, with no command of their own
+    const auto commands =
+        std::count_if(command_queue_.begin(), command_queue_.end(),
+                      [](const UnitCommand& c) { return !c.from_guard && !c.from_patrol; });
+    if ((!blip && commands >= 2) || (!weapon && !keeps_attack_without_weapon(*this, cmd)) ||
+        !is_mobile()) {
+        return give_up();
+    }
+    const auto look_at_blip = [&] {
+        if (blip) {
+            const Vector3& off = blip->jam_offset;
+            const Vector3 at = target ? attack_aim(*target, cmd.target_point) : Vector3{};
+            cmd.target_pos =
+                target ? Vector3{at.x + off.x, at.y + off.y, at.z + off.z} : blip->position;
+        }
+    };
+    const bool first_look = !cmd.prepared;
+    if (first_look) {
+        cmd.prepared = true;
+        look_at_blip();
+        if (target) {
+            target_weapon(*this, *target, ctx.sim, rng);
+            ask_past_waiting(*this, *target, ctx.sim, rng);
+        }
+    }
+    const auto place = [&] {
+        Vector3 at = cmd.target_pos;
+        if (cmd.has_slot) {
+            at.x += cmd.slot_offset.x;
+            at.z += cmd.slot_offset.z;
+        }
+        return at;
+    };
+    // CAiAttackerImpl::VectorIsWithinAttackRange
+    const f32 dx = position().x - place().x;
+    const f32 dz = position().z - place().z;
+    const f32 dist2 = dz * dz + dx * dx;
+    if (std::any_of(weapons_.begin(), weapons_.end(), [&](const auto& w) {
+            return w->enabled && w->max_range * w->max_range > dist2;
+        })) {
+        return give_up();
+    }
+    // Nor does it go on backing off (Starting)
+    if (first_look || cmd.backoff_wait > 0 || !navigator_.busy()) {
+        look_at_blip();
+        Vector3 goal = place();
+        if (footprint().size_x != 0 && footprint().size_z != 0) {
+            const OccupancyRect cell = footprint_rect(footprint(), goal.x, goal.z);
+            goal.x = static_cast<f32>(cell.x0 + cell.x1) * 0.5f;
+            goal.z = static_cast<f32>(cell.z0 + cell.z1) * 0.5f;
+        }
+        set_task_goal(goal, ctx);
+    }
+    cmd.backoff_wait = 0;
+    cmd.facing_clock = 0;
+    approach_update(ctx);
+    return OrderStep::Hold;
 }
 
 // CUnitAttackTargetTask's Complete, the tick after its weapon's acquire task reports the target
@@ -2248,6 +2312,7 @@ OrderStep Unit::order_patrol(UnitCommand& cmd, SimContext& ctx) {
         attack.target_id = enemy->entity_id();
         attack.target_pos = enemy->position();
         ctx.sim->pick_target_point(attack);
+        attack.target_pos = attack_aim(*enemy, attack.target_point);
         // Moho's patrol task keeps where it broke off (GuardedPos): the
         // fight's leash runs from there.
         attack.leash_anchor_pos = position();
@@ -3609,6 +3674,11 @@ void Unit::hand_out_guard_task(UnitCommand& cmd, const Unit* ward, UnitCommand t
     task.command_id = cmd.command_id;
     task.from_guard = true;
     task.patrol_scan = guard_sleeps(ward) ? 5 : 0;
+    if (task.type == CommandType::Attack && registry()) {
+        if (const Entity* enemy = registry()->find(task.target_id)) {
+            task.target_pos = attack_aim(*enemy, task.target_point);
+        }
+    }
     cmd.patrol_scan = 0;
     cmd.handout_wait = -1;
     abort_move();
