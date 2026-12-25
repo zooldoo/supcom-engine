@@ -347,11 +347,9 @@ public:
     /// entity goes: script Destroy or engine removal).
     bool script_destroy_notified() const { return script_destroy_notified_; }
     void set_script_destroy_notified() { script_destroy_notified_ = true; }
-    /// Kill() handed the death to the script's OnKilled, which destroys the
-    /// entity itself when its death sequence ends; the engine's own death
-    /// animation and crash handling then stay out of the way.
-    bool script_owns_death() const { return script_owns_death_; }
-    void set_script_owns_death() { script_owns_death_ = true; }
+    /// Moho's mIsDead of an entity Entity::Kill ran on; a unit's is Unit::dead().
+    bool killed() const { return killed_; }
+    void set_killed() { killed_ = true; }
 
     const std::string& blueprint_id() const { return blueprint_id_; }
     /// The same, interned: what the world snapshot copies.
@@ -840,7 +838,7 @@ private:
     bool reclaimable_ = true;
     bool unselectable_ = false;
     bool script_destroy_notified_ = false;
-    bool script_owns_death_ = false;
+    bool killed_ = false;
     bool beam_enabled_ = false;
 };
 

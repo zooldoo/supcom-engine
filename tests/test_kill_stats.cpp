@@ -8,10 +8,13 @@
 #include "map/heightmap.hpp"
 #include "map/terrain.hpp"
 #include "sim/army_brain.hpp"
+#include "sim/projectile.hpp"
+#include "sim/prop.hpp"
 #include "sim/sim_state.hpp"
 #include "sim/unit.hpp"
 
 extern "C" {
+#include <lauxlib.h>
 #include <lua.h>
 }
 
@@ -91,6 +94,19 @@ struct DeathWorld {
                 end,
             }, {__index = function(_, k) return moho.unit_methods[k] or moho.entity_methods[k] end})
             Kept.__index = Kept
+            function Thing(methods, name)
+                return setmetatable({
+                    name = name,
+                    OnKilled = Kept.OnKilled,
+                    OnAttachedKilled = Kept.OnAttachedKilled,
+                    OnParentKilled = function(self, parent)
+                        table.insert(heard, self.name .. ': parent ' .. parent.name .. ' killed')
+                    end,
+                    OnDestroy = function(self)
+                        table.insert(heard, self.name .. ' destroyed')
+                    end,
+                }, {__index = function(_, k) return methods[k] or moho.entity_methods[k] end})
+            end
             placed = 0
             function make(bp, army, name)
                 placed = placed + 1
@@ -117,6 +133,29 @@ struct DeathWorld {
         auto r = state.do_string(code);
         UNSCOPED_INFO((r.ok() ? std::string() : r.error().message));
         return r.ok();
+    }
+
+    void shot(const char* global, int army, bool benign) {
+        auto owned = std::make_unique<osc::sim::Projectile>();
+        owned->set_army(army - 1);
+        owned->set_position({40, 60, 60});
+        if (benign) {
+            auto info = std::make_shared<osc::sim::ProjectileBlueprintInfo>();
+            info->categories.insert("BENIGN");
+            owned->set_blueprint_info(std::move(info));
+        }
+        script(global, *owned, "projectile_methods");
+        sim.entity_registry().register_entity(std::move(owned));
+    }
+
+    void script(const std::string& global, osc::sim::Entity& e, const std::string& methods) {
+        REQUIRE(run(global + " = Thing(moho." + methods + ", '" + global + "')"));
+        lua_State* L = state.raw();
+        lua_getglobal(L, global.c_str());
+        lua_pushstring(L, "_c_object");
+        lua_pushlightuserdata(L, &e);
+        lua_rawset(L, -3);
+        e.set_lua_table_ref(luaL_ref(L, LUA_REGISTRYINDEX));
     }
 
     osc::sim::Unit* unit(const char* global) {
@@ -338,4 +377,64 @@ TEST_CASE("A unit killed in its carrier's storage leaves it unheard, but stays i
     CHECK(w.run("assert(a.ratio == 10, a.ratio)"));
     CHECK(carrier.is_stored_unit(stored.entity_id()) == aircraft);
     CHECK(stored.transport_id() == (aircraft ? carrier.entity_id() : osc::sim::EntityId()));
+}
+
+TEST_CASE(
+    "Kill of an entity that isn't a unit tells what it is attached to and what is attached to "
+    "it, and nothing more",
+    "[kill]") {
+    const bool projectile = GENERATE(false, true);
+    const bool attached = GENERATE(false, true);
+    const bool holds = GENERATE(false, true);
+    CAPTURE(projectile, attached, holds);
+    DeathWorld w;
+    REQUIRE(w.run("u = make('pgen', 1, 'u')"));
+    if (projectile) {
+        w.shot("e", 1, false);
+    } else {
+        REQUIRE(w.run("e = Thing(moho.entity_methods, 'e') _c_CreateEntity(e, {Army = 1})"));
+    }
+    if (attached) {
+        REQUIRE(w.run("e:AttachBoneTo(-1, u, -1)"));
+    }
+    if (holds) {
+        REQUIRE(w.run("held = Thing(moho.entity_methods, 'held')"
+                      " _c_CreateEntity(held, {Army = 1}) held:AttachBoneTo(-1, e, -1)"));
+    }
+    std::string expected = attached ? "u: attached e killed" : "";
+    if (holds) {
+        expected += std::string(attached ? ", " : "") + "held: parent e killed";
+    }
+    REQUIRE(w.run("e:Kill(u, 'Normal', 0)"));
+    CHECK(w.run("assert(heard_as_text() == '" + expected + "', heard_as_text())"));
+    REQUIRE(w.run("e:Kill()"));
+    w.sim.tick();
+    CHECK(w.run("assert(heard_as_text() == '" + expected + "', heard_as_text())"));
+    CHECK(w.run("assert(not e:BeenDestroyed())"));
+    CHECK(w.run("assert(stat(1, 'Units_Killed') == 0, stat(1, 'Units_Killed'))"));
+}
+
+TEST_CASE("A unit is credited with killing another army's projectile, unless it is BENIGN",
+          "[kill][stats]") {
+    const int army = GENERATE(1, 2);
+    const bool benign = GENERATE(false, true);
+    CAPTURE(army, benign);
+    DeathWorld w;
+    REQUIRE(w.run("u = make('tank', 1, 'u')"));
+    w.shot("e", army, benign);
+    REQUIRE(w.run("e:Kill(u, 'Normal', 0) e:Kill(u, 'Normal', 0)"));
+    CHECK(w.unit("u")->get_stat("KILLS", 0) == (army == 2 && !benign ? 1 : 0));
+}
+
+TEST_CASE("The entities' Kill is a unit's or a prop's own on one", "[kill]") {
+    DeathWorld w;
+    REQUIRE(w.run("u = make('tank', 1, 'u') moho.entity_methods.Kill(u)"));
+    CHECK(w.run("assert(heard_as_text() == 'u dead, u killed', heard_as_text())"));
+    CHECK(w.unit("u")->is_dying());
+
+    auto prop = std::make_unique<osc::sim::Prop>();
+    w.script("p", *prop, "prop_methods");
+    w.sim.entity_registry().register_entity(std::move(prop));
+    REQUIRE(w.run("heard = {} moho.entity_methods.Kill(p)"));
+    CHECK(w.run("assert(heard_as_text() == 'p killed', heard_as_text())"));
 }

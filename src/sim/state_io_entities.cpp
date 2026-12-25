@@ -215,7 +215,7 @@ void StateIO::save(StateWriter& w, const Entity& e) {
     // the registry's / recon's / collider-grid's transient bookkeeping, rebuilt on load
     // rare_ (Entity::Rare): its fields, each through its accessor
     w.b(e.script_destroy_notified_);
-    w.b(e.script_owns_death_);
+    w.b(e.killed_);
     w.b(e.is_collision_beam_);
     w.b(e.beam_enabled_);
     w.vec3(e.beam_endpoint());
@@ -326,7 +326,7 @@ void StateIO::load(StateReader& r, Entity& e) {
         c.bone = r.i32v();
     }
     e.script_destroy_notified_ = r.b();
-    e.script_owns_death_ = r.b();
+    e.killed_ = r.b();
     e.is_collision_beam_ = r.b();
     e.beam_enabled_ = r.b();
     Entity::Rare beam;
