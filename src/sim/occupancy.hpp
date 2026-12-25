@@ -28,6 +28,16 @@ struct OccupancyRect {
     bool operator==(const OccupancyRect&) const = default;
 };
 
+/// Where an army's units may go: the playable area, or the whole map with UseWholeMap.
+struct MoveArea {
+    OccupancyRect rect;
+    bool whole_map = false;
+
+    bool operator==(const MoveArea&) const = default;
+    /// Moho's STIMap::IsWithin with no border.
+    bool contains(f32 x, f32 z) const;
+};
+
 /// Moho's SFootprint::ToCellPos: the cell a footprint centred at (wx, wz)
 /// has its corner in, lrint(world - size / 2).
 OccupancyRect footprint_rect(const blueprints::Footprint& fp, f32 wx, f32 wz);

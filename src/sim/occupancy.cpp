@@ -112,6 +112,18 @@ void OccupancyGrid::fill(u8 caps, const OccupancyRect& r, bool occupied) {
     if ((grids & kWaterGrid) != 0) set(water_, r, occupied);
 }
 
+bool MoveArea::contains(f32 x, f32 z) const {
+    const auto x0 = static_cast<f32>(rect.x0);
+    const auto z0 = static_cast<f32>(rect.z0);
+    const auto x1 = static_cast<f32>(rect.x1);
+    const auto z1 = static_cast<f32>(rect.z1);
+    if (x0 > x || z0 > z) {
+        return false;
+    }
+    // The map's far edges are outside it, a playable area's are inside.
+    return whole_map ? !(x >= x1 || z >= z1) : !(x > x1 || z > z1);
+}
+
 u8 map_caps(const blueprints::Footprint& fp, const map::Terrain& terrain, i32 x0, i32 z0) {
     const map::Heightmap& hm = terrain.heightmap();
     const auto width = static_cast<i32>(hm.grid_width()); // vertices
