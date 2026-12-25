@@ -1749,10 +1749,11 @@ void Unit::manage_resources(ArmyBrain* army) {
     economy_->produced_mass = 0;
     economy_->produced_energy = 0;
     if (holds_storage_ && army) {
-        const f64 share = economy_->natural_producer ? 1.0 : rate;
+        const f32 share = economy_->natural_producer ? 1.0f : rate;
         economy_->produced_mass = economy_->production_mass * share;
         economy_->produced_energy = economy_->production_energy * share;
-        army->bank_pending(economy_->produced_mass, economy_->produced_energy);
+        army->bank_pending({static_cast<f32>(economy_->production_mass) * share * 0.1f,
+                            static_cast<f32>(economy_->production_energy) * share * 0.1f});
     }
     economy_.note_step();
 }
@@ -1778,7 +1779,7 @@ void Unit::award_reclaim(ArmyBrain* army, f32 taken, f32 rate) {
     constexpr f64 dt = SimState::SECONDS_PER_TICK;
     economy_->reclaimed_mass = mass / dt;
     economy_->reclaimed_energy = energy / dt;
-    army->bank_reclaim(mass, energy, dt);
+    army->bank_reclaim({mass, energy});
 }
 
 namespace {
