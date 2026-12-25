@@ -1,4 +1,5 @@
 #include "core/log.hpp"
+#include "core/console_output.hpp"
 #include "core/test_status.hpp"
 #include "core/version.hpp"
 
@@ -6,6 +7,7 @@
 
 #include <string>
 #include <system_error>
+#include <vector>
 
 extern "C" {
 #include <lua.h>
@@ -110,8 +112,7 @@ void shutdown() {
     g_file_sink.reset();
 }
 
-/// Concatenate all Lua arguments into a single string, mimicking the original
-/// engine's LOG/WARN/SPEW behavior.
+/// _ALERT's arguments as one text, side by side.
 static std::string lua_concat_args(lua_State* L) {
     int n = lua_gettop(L);
     std::string result;
@@ -149,26 +150,41 @@ static void note_lua_test_failure(const std::string& message) {
     }
 }
 
+/// The lines the original's LOG, WARN and SPEW log for their arguments, a record each.
+static std::vector<std::string> log_lines(lua_State* L) {
+    std::vector<std::string> lines;
+    core::concat_print_args(L, '\0', [&](const std::string& line) { lines.push_back(line); });
+    return lines;
+}
+
 int l_LOG(lua_State* L) {
-    auto message = lua_concat_args(L);
-    spdlog::info("{}", message);
-    note_lua_test_failure(message);
+    for (const std::string& line : log_lines(L)) {
+        spdlog::info("{}", line);
+        note_lua_test_failure(line);
+    }
     return 0;
 }
 
 int l_WARN(lua_State* L) {
-    auto message = lua_concat_args(L);
-    note_lua_test_failure(message);
-    if (is_builder_deepcopy_diagnostic(message)) {
-        spdlog::trace("{}", message);
-    } else {
-        spdlog::warn("{}", message);
+    const std::vector<std::string> lines = log_lines(L);
+    std::string message;
+    for (const std::string& line : lines) {
+        message += line;
+        message += '\n';
+    }
+    const auto level =
+        is_builder_deepcopy_diagnostic(message) ? spdlog::level::trace : spdlog::level::warn;
+    for (const std::string& line : lines) {
+        note_lua_test_failure(line);
+        spdlog::log(level, "{}", line);
     }
     return 0;
 }
 
 int l_SPEW(lua_State* L) {
-    spdlog::debug("{}", lua_concat_args(L));
+    for (const std::string& line : log_lines(L)) {
+        spdlog::debug("{}", line);
+    }
     return 0;
 }
 

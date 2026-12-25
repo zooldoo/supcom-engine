@@ -2,7 +2,9 @@
 
 #include "blueprints/blueprint_store.hpp"
 #include "core/localization.hpp"
+#include "core/test_status.hpp"
 #include "log_capture.hpp"
+#include "lua/engine_bindings.hpp"
 #include "lua/lua_state.hpp"
 #include "lua/moho_bindings.hpp"
 #include "lua/sim_bindings.hpp"
@@ -131,4 +133,86 @@ TEST_CASE("An unknown console command and a command's message reach the console"
     console.execute(L, "UI_ShowRenameDialog");
     CHECK(w.lines() ==
           std::vector<std::string>{"Unknown console command \"NoSuchCommand\"", "No session"});
+}
+
+namespace {
+
+struct LogWorld {
+    osc::lua::LuaState lua;
+    osc::test::LogCapture log;
+
+    LogWorld() {
+        osc::lua::register_init_bindings(lua);
+        spdlog::default_logger()->set_pattern("%l:%v|");
+        spdlog::default_logger()->set_level(spdlog::level::trace);
+    }
+
+    std::string logged(const char* code) {
+        log.text.str("");
+        REQUIRE(run(lua, code).empty());
+        std::string out = log.text.str();
+        std::erase(out, '\r');
+        return out;
+    }
+};
+
+} // namespace
+
+TEST_CASE("LOG, WARN and SPEW put the original's \\000 between their arguments", "[console][log]") {
+    LogWorld w;
+    CHECK(w.logged("LOG('one')") == "info:one|\n");
+    CHECK(w.logged("LOG('a', 'b', 3)") == "info:a\\000b\\0003|\n");
+    CHECK(w.logged("WARN('a', nil, true)") == "warning:a\\000nil\\000true|\n");
+    CHECK(w.logged("SPEW(\"Loading module '\", '/lua/x.lua', \"'\")") ==
+          "debug:Loading module '\\000/lua/x.lua\\000'|\n");
+}
+
+TEST_CASE("LOG, WARN and SPEW write a table through tostring", "[console][log]") {
+    LogWorld w;
+    CHECK(w.logged("LOG(setmetatable({}, {__tostring = function() return 'named' end}))") ==
+          "info:named|\n");
+    CHECK(w.logged("WARN(setmetatable({}, {__tostring = function() return 'named' end}))") ==
+          "warning:named|\n");
+    CHECK(w.logged("SPEW(setmetatable({}, {__tostring = function() return 'named' end}))") ==
+          "debug:named|\n");
+    CHECK(w.logged("LOG({})").starts_with("info:table: "));
+}
+
+TEST_CASE("LOG, WARN and SPEW log each line as its own record", "[console][log]") {
+    LogWorld w;
+    CHECK(w.logged("LOG('one\\ntwo')") == "info:one|\ninfo:two|\n");
+    CHECK(w.logged("WARN('one\\ntwo')") == "warning:one|\nwarning:two|\n");
+    CHECK(w.logged("SPEW('one\\ntwo')") == "debug:one|\ndebug:two|\n");
+    CHECK(w.logged("LOG('one\\n')") == "info:one|\n");
+    CHECK(w.logged("LOG('one\\n\\ntwo')") == "info:one|\ninfo:|\ninfo:two|\n");
+}
+
+TEST_CASE("LOG pads a tab and logs nothing for no text", "[console][log]") {
+    LogWorld w;
+    CHECK(w.logged("LOG('a\\tb')") == "info:a b|\n");
+    CHECK(w.logged("LOG('abc\\td')") == "info:abc   d|\n");
+    CHECK(w.logged("LOG() LOG('') WARN() WARN('') SPEW() SPEW('')").empty());
+}
+
+TEST_CASE("The builder's deepcopy warning is demoted whole, another isn't", "[console][log]") {
+    LogWorld w;
+    CHECK(w.logged("WARN('too deep\\nstack traceback:\\n'\n"
+                   "    .. '\\t/lua/system/utils.lua:158: in function `deepcopy\\'\\n'\n"
+                   "    .. '/lua/sim/builder.lua:234: in function `SetupBuilderConditions\\'')") ==
+          "trace:too deep|\ntrace:stack traceback:|\n"
+          "trace:        /lua/system/utils.lua:158: in function `deepcopy'|\n"
+          "trace:/lua/sim/builder.lua:234: in function `SetupBuilderConditions'|\n");
+    CHECK(w.logged("WARN('too deep\\nstack traceback:')") ==
+          "warning:too deep|\nwarning:stack traceback:|\n");
+}
+
+TEST_CASE("A test's FAIL is recorded from any line of LOG or WARN", "[console][log]") {
+    LogWorld w;
+    osc::test_status::reset();
+    osc::test_status::set_count_lua_failures(true);
+    w.logged("LOG('first\\none FAILED') WARN('two FAILED\\nlast') SPEW('three FAILED')");
+    const auto recorded = osc::test_status::failure_messages();
+    osc::test_status::set_count_lua_failures(false);
+    osc::test_status::reset();
+    CHECK(recorded == std::vector<std::string>{"one FAILED", "two FAILED"});
 }
