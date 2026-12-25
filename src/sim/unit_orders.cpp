@@ -983,6 +983,7 @@ OrderStep Unit::run_order(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ_ef
     case CommandType::Ferry: return order_ferry(cmd, ctx);
     case CommandType::WaitForFerry: return order_wait_for_ferry(cmd, ctx);
     case CommandType::DestroySelf: return order_destroy_self(ctx);
+    case CommandType::KillSelf: return order_kill_self(cmd, ctx);
     case CommandType::SpecialAction: return order_special_action(cmd, ctx);
     case CommandType::Pause: return order_pause(ctx.L);
     case CommandType::AssistMove: return order_assist_move(cmd, ctx);
@@ -1086,6 +1087,22 @@ OrderStep Unit::order_destroy_self(SimContext& ctx) {
         ctx.registry.destroy(*this);
     }
     return OrderStep::Gone;
+}
+
+OrderStep Unit::order_kill_self(UnitCommand& cmd, SimContext& ctx) {
+    // IAiCommandDispatchImpl::KillSelf (0x0060B850): Unit::Kill, which clears the queue itself
+    // before OnKilled; an order whose kill the script refused goes with the next dispatch.
+    const u32 order_id = cmd.command_id;
+    if (ctx.sim) {
+        ctx.sim->kill_unit(*this, "Damage", this);
+    }
+    if (order_step_ended() || dead()) {
+        return OrderStep::Gone;
+    }
+    if (still_heads(cmd, order_id)) {
+        command_queue_.pop_front();
+    }
+    return OrderStep::Next;
 }
 
 OrderStep Unit::order_pause(lua_State* L) {
