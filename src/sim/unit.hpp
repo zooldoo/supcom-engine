@@ -1645,14 +1645,9 @@ public:
     const UnitCommand* launch_order_for(const Weapon& w) const;
     UnitCommand* launch_order_for(const Weapon& w);
 
-    // Immobile flag (set during enhancement)
+    /// Moho's UNITSTATE_Immobile, which set_unit_state keeps this in step with.
     bool immobile() const { return immobile_; }
-    void set_immobile(bool b) {
-        if (immobile_ == b) return;
-        immobile_ = b;
-        ++owner_weapon_epoch_;
-        note_unit_step_and_blocker_changed();
-    }
+    void set_immobile(bool b) { set_unit_state(UnitState::Immobile, b); }
 
     // Unit states (bitmask for known EUnitState names + lazy fallback for custom mod states)
     bool has_unit_state(UnitState s) const {
@@ -1698,12 +1693,17 @@ public:
     void set_unit_state(UnitState s, bool v) {
         const u64 bit = u64{1} << static_cast<u8>(s);
         const u64 next = v ? (unit_state_bits_ | bit) : (unit_state_bits_ & ~bit);
-        if (next != unit_state_bits_) {
+        // A save may hold the flag without its bit.
+        const bool flag_changes = s == UnitState::Immobile && immobile_ != v;
+        if (next != unit_state_bits_ || flag_changes) {
             unit_state_bits_ = next;
+            if (s == UnitState::Immobile) {
+                immobile_ = v;
+            }
             ++owner_weapon_epoch_;
             if (s == UnitState::BeingReclaimed) note_order_work_changed();
             if (s == UnitState::Attacking || s == UnitState::Upgrading ||
-                s == UnitState::Attached) {
+                s == UnitState::Attached || s == UnitState::Immobile) {
                 note_unit_step_and_blocker_changed();
             }
         }

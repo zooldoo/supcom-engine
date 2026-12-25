@@ -564,3 +564,28 @@ TEST_CASE("IsIdleState is whether a unit has no order, whatever it does without 
         CHECK(w.holds("b:IsIdleState() == true"));
     }
 }
+
+TEST_CASE("SetImmobile and the Immobile unit state are one", "[factory_move][unit-state]") {
+    World w;
+    Unit& u = *w.make("walker", 40.5f, 50.5f, "u");
+    w.sim.tick();
+    REQUIRE(w.holds("u:IsUnitState('Immobile') == false"));
+    const std::string set = GENERATE("u:SetImmobile(true)", "u:SetUnitState('Immobile', true)");
+    const std::string clear = GENERATE("u:SetImmobile(false)", "u:SetUnitState('Immobile', false)");
+    CAPTURE(set, clear);
+
+    REQUIRE(w.state.do_string(set).ok());
+    CHECK(u.immobile());
+    CHECK(w.holds("u:IsUnitState('Immobile') == true"));
+    u.push_command(move_to(60.5f, 50.5f, false), true);
+    for (int i = 0; i < 20; ++i) {
+        w.sim.tick();
+    }
+    CHECK(u.position().x == 40.5f);
+
+    REQUIRE(w.state.do_string(clear).ok());
+    CHECK_FALSE(u.immobile());
+    CHECK(w.holds("u:IsUnitState('Immobile') == false"));
+    tick_until([&] { w.sim.tick(); }, "let go, it drives", 40,
+               [&] { return u.position().x > 41.0f; });
+}
