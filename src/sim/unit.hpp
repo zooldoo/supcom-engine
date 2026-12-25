@@ -1280,6 +1280,10 @@ public:
         default: return false;
         }
     }
+    /// Moho's UNITSTATE_Moving, which only a move task sets (NewMoveTask): its navigator steers
+    /// for the head order itself or for a walk that order handed out, not for an attack, a patrol
+    /// or a guard's follow, which set the navigator's goal themselves.
+    bool runs_move_task() const;
     /// Moho's build, repair, reclaim and capture tasks' OnEvent: the work a moved head order has
     /// under way ends, and a reclaim or capture runs OnAssignedFocusEntity for its new target.
     void end_moved_work(const UnitCommand& cmd, lua_State* L, EntityRegistry& registry);
