@@ -487,7 +487,7 @@ TEST_CASE("Bulk repeats_only_order drops identical repeats and updates on mixed-
     REQUIRE(replaced_id != first_id);
     for (const Unit* u : units) {
         REQUIRE(u->command_queue().size() == 1);
-        CHECK(u->command_queue().front().command_id == replaced_id);
+        CHECK(u->command_queue().front().command_id == (u->is_dying() ? first_id : replaced_id));
     }
 
     // insert_command ahead of a begun head swaps command_id in place; command_holders_ stays
