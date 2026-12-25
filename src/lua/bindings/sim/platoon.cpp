@@ -917,87 +917,133 @@ static int platoon_UseFerryBeacon(lua_State* L) {
     return 1;
 }
 
+namespace {
+
+/// Argument 2 as Moho's platoon threat calls match it (CPlatoonLuaFunctions.cpp): one of a
+/// blueprint's threat levels, in any case, or any other text for all four.
+enum class PlatoonThreat { Air, Surface, Sub, Economy, All };
+
+PlatoonThreat platoon_threat_arg(lua_State* L) {
+    const char* const text = lua_tostring(L, 2);
+    if (!text) {
+        arg_type_error(L, 2, "string");
+        return PlatoonThreat::All;
+    }
+    const auto is = [name = std::string_view(text)](std::string_view level) {
+        return std::equal(name.begin(), name.end(), level.begin(), level.end(), [](char a, char b) {
+            return std::tolower(static_cast<unsigned char>(a)) == b;
+        });
+    };
+    if (is("air")) {
+        return PlatoonThreat::Air;
+    }
+    if (is("surface")) {
+        return PlatoonThreat::Surface;
+    }
+    if (is("sub")) {
+        return PlatoonThreat::Sub;
+    }
+    return is("economy") ? PlatoonThreat::Economy : PlatoonThreat::All;
+}
+
+/// `total` with `unit`'s threat, folded in Moho's order.
+f32 add_platoon_threat(f32 total, const sim::Unit& unit, PlatoonThreat type) {
+    switch (type) {
+    case PlatoonThreat::Air: return unit.air_threat() + total;
+    case PlatoonThreat::Surface: return unit.surface_threat() + total;
+    case PlatoonThreat::Sub: return unit.sub_threat() + total;
+    case PlatoonThreat::Economy: return unit.economy_threat() + total;
+    case PlatoonThreat::All: break;
+    }
+    return (((unit.air_threat() + total) + unit.surface_threat()) + unit.sub_threat()) +
+           unit.economy_threat();
+}
+
+/// The threat of the platoon's living units in the category at argument 3 (all, without one)
+/// that `counts` takes.
+template <typename Counts>
+f32 sum_platoon_threat(lua_State* L, const sim::SimState& sim, const sim::Platoon& platoon,
+                       PlatoonThreat type, const Counts& counts) {
+    std::optional<CategoryMatcher> category;
+    if (is_category_arg(L, 3)) {
+        category.emplace(L, 3);
+    }
+    f32 total = 0;
+    for (const sim::EntityId id : platoon.unit_ids()) {
+        const auto* e = sim.entity_registry().find(id);
+        if (!e || e->destroyed() || !e->is_unit()) {
+            continue;
+        }
+        const auto& unit = static_cast<const sim::Unit&>(*e);
+        if (unit.dead() || !counts(unit) ||
+            (category && !category->matches(unit.category_bits()))) {
+            continue;
+        }
+        total = add_platoon_threat(total, unit, type);
+    }
+    return total;
+}
+
+/// Component `i` of the vector at `idx`, a number or a Lua error (SCR_FromLuaCopy<Vector3f>).
+f32 vector_component(lua_State* L, int idx, int i) {
+    if (!lua_istable(L, idx)) {
+        luaL_error(L, "attempt to index a %s value", lua_typename(L, lua_type(L, idx)));
+    }
+    lua_rawgeti(L, idx, i);
+    if (lua_type(L, -1) != LUA_TNUMBER) {
+        luaL_error(L, "attempt to get as number a %s value", lua_typename(L, lua_type(L, -1)));
+    }
+    const auto v = static_cast<f32>(lua_tonumber(L, -1));
+    lua_pop(L, 1);
+    return v;
+}
+
+} // namespace
+
 // platoon:CalculatePlatoonThreat(threatType, category)
-// Sum threat of all platoon units matching category for given threat type.
 static int platoon_CalculatePlatoonThreat(lua_State* L) {
-    auto* platoon = check_platoon(L);
-    auto* sim = get_sim(L);
+    const int n = lua_gettop(L);
+    if (n != 3) {
+        return arg_count_error(L, "CPlatoon:CalculatePlatoonThreat()", 3, n);
+    }
+    const auto* platoon = check_platoon(L);
+    const auto* sim = get_sim(L);
     if (!platoon || !sim) {
         lua_pushnumber(L, 0);
         return 1;
     }
-
-    const char* threat_type = lua_isstring(L, 2) ? lua_tostring(L, 2) : "Overall";
-    int cat_idx = is_category_arg(L, 3) ? 3 : 0;
-    const std::optional<osc::lua::CategoryMatcher> category =
-        cat_idx > 0 ? std::optional<osc::lua::CategoryMatcher>(std::in_place, L, cat_idx)
-                    : std::nullopt;
-
-    f32 total = 0;
-    for (sim::EntityId id : platoon->unit_ids()) {
-        auto* e = sim->entity_registry().find(id);
-        if (!e || e->destroyed() || !e->is_unit()) continue;
-        auto* unit = static_cast<sim::Unit*>(e);
-
-        if (category && !category->matches(unit->category_bits())) continue;
-
-        total += get_unit_threat_for_type(unit, threat_type);
-    }
-
-    lua_pushnumber(L, total);
+    const PlatoonThreat type = platoon_threat_arg(L);
+    lua_pushnumber(
+        L, sum_platoon_threat(L, *sim, *platoon, type, [](const sim::Unit&) { return true; }));
     return 1;
 }
 
 // platoon:CalculatePlatoonThreatAroundPosition(threatType, category, position, radius)
-// Same as CalculatePlatoonThreat but filters units to within radius of position.
 static int platoon_CalculatePlatoonThreatAroundPosition(lua_State* L) {
-    auto* platoon = check_platoon(L);
-    auto* sim = get_sim(L);
+    const int n = lua_gettop(L);
+    if (n != 5) {
+        return arg_count_error(L, "CPlatoon:CalculatePlatoonThreatAroundPosition()", 5, n);
+    }
+    const auto* platoon = check_platoon(L);
+    const auto* sim = get_sim(L);
     if (!platoon || !sim) {
         lua_pushnumber(L, 0);
         return 1;
     }
-
-    const char* threat_type = lua_isstring(L, 2) ? lua_tostring(L, 2) : "Overall";
-    int cat_idx = is_category_arg(L, 3) ? 3 : 0;
-    const std::optional<osc::lua::CategoryMatcher> category =
-        cat_idx > 0 ? std::optional<osc::lua::CategoryMatcher>(std::in_place, L, cat_idx)
-                    : std::nullopt;
-
-    // Extract position from arg 4 ({x, y, z} table)
-    f32 px = 0, pz = 0;
-    if (lua_istable(L, 4)) {
-        lua_rawgeti(L, 4, 1);
-        px = static_cast<f32>(lua_tonumber(L, -1));
-        lua_pop(L, 1);
-        lua_rawgeti(L, 4, 3);
-        pz = static_cast<f32>(lua_tonumber(L, -1));
-        lua_pop(L, 1);
+    const PlatoonThreat type = platoon_threat_arg(L);
+    const f32 px = vector_component(L, 4, 1);
+    vector_component(L, 4, 2);
+    const f32 pz = vector_component(L, 4, 3);
+    if (lua_type(L, 5) != LUA_TNUMBER) {
+        return arg_type_error(L, 5, "number");
     }
-
-    f32 radius = lua_isnumber(L, 5) ? static_cast<f32>(lua_tonumber(L, 5)) : 0;
-    f32 radius_sq = radius * radius;
-
-    f32 total = 0;
-    for (sim::EntityId id : platoon->unit_ids()) {
-        auto* e = sim->entity_registry().find(id);
-        if (!e || e->destroyed() || !e->is_unit()) continue;
-        auto* unit = static_cast<sim::Unit*>(e);
-
-        if (category && !category->matches(unit->category_bits())) continue;
-
-        // Distance filter (2D, ignoring Y)
-        if (radius > 0) {
-            auto pos = unit->position();
-            f32 dx = pos.x - px;
-            f32 dz = pos.z - pz;
-            if (dx * dx + dz * dz > radius_sq) continue;
-        }
-
-        total += get_unit_threat_for_type(unit, threat_type);
-    }
-
-    lua_pushnumber(L, total);
+    const auto radius = static_cast<f32>(lua_tonumber(L, 5));
+    const f32 radius_sq = radius * radius;
+    lua_pushnumber(L, sum_platoon_threat(L, *sim, *platoon, type, [&](const sim::Unit& unit) {
+                       const f32 dx = px - unit.position().x;
+                       const f32 dz = pz - unit.position().z;
+                       return !(dx * dx + dz * dz > radius_sq);
+                   }));
     return 1;
 }
 
